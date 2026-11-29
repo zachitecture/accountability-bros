@@ -133,6 +133,29 @@ export function Avatar({ path, name = '', size = 40, rank = null }) {
   );
 }
 
+// A profile picture you can tap to see full size.
+export function AvatarZoom({ path, name, size = 64, rank = null }) {
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState('');
+  if (!path) return <Avatar path={path} name={name} size={size} rank={rank} />;
+  async function show() {
+    try { setUrl(await proofUrl(path)); setOpen(true); } catch { /* not loaded */ }
+  }
+  return (
+    <>
+      <button type="button" className="avatar-btn" onClick={show} aria-label={`See ${name}'s picture full size`}>
+        <Avatar path={path} name={name} size={size} rank={rank} />
+      </button>
+      {open ? (
+        <div className="overlay" role="dialog" aria-modal="true" aria-label={`${name}'s picture`}>
+          <img src={url} alt={`${name}'s picture`} className="zoom-pic" />
+          <button type="button" className="btn" style={{ maxWidth: 240 }} onClick={() => setOpen(false)} autoFocus>Close</button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 // The profile picture as a file, for drawing on a stamp. Null if there is none.
 export async function avatarBlob(path) {
   if (!path) return null;

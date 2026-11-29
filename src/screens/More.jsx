@@ -216,7 +216,7 @@ function Rules({ refresh }) {
         forfeit_per_member: Number(f.forfeit_per_member), forfeit_due_days: Number(f.forfeit_due_days), join_code: f.join_code,
         first_week_grace: Boolean(f.first_week_grace), leave_min_days: Number(f.leave_min_days),
         dispute_fee: Number(f.dispute_fee), dispute_days: Number(f.dispute_days),
-        season_keep_pct: Number(f.season_keep_pct), season_keep_max: Number(f.season_keep_max),
+        season_keep_pct: Number(f.season_keep_pct), season_keep_points: Number(f.season_keep_points),
       } });
       load.setData(s);
       setSaved(true);
@@ -239,8 +239,8 @@ function Rules({ refresh }) {
       <div className="field"><label className="label" htmlFor="r-days">Days to pay</label><input id="r-days" className="input" inputMode="numeric" value={f.forfeit_due_days} onChange={set('forfeit_due_days')} /></div>
       <div className="field"><label className="label" htmlFor="r-leave">Days of leave needed for a week to count as a leave week (1 to 7)</label><input id="r-leave" className="input" inputMode="numeric" value={f.leave_min_days ?? ''} onChange={set('leave_min_days')} /></div>
       <div className="field"><label className="label" htmlFor="r-dfee">Dispute handling fee ($)</label><input id="r-dfee" className="input" inputMode="decimal" value={f.dispute_fee ?? ''} onChange={set('dispute_fee')} /></div>
-      <div className="field"><label className="label" htmlFor="r-keep">Share of hours kept into a new season (%)</label><input id="r-keep" className="input" inputMode="numeric" value={f.season_keep_pct ?? ''} onChange={set('season_keep_pct')} /></div>
-      <div className="field"><label className="label" htmlFor="r-keepmax">Most hours kept into a new season</label><input id="r-keepmax" className="input" inputMode="numeric" value={f.season_keep_max ?? ''} onChange={set('season_keep_max')} /></div>
+      <div className="field"><label className="label" htmlFor="r-keep">Share of points kept into a new season (%)</label><input id="r-keep" className="input" inputMode="numeric" value={f.season_keep_pct ?? ''} onChange={set('season_keep_pct')} /></div>
+      <div className="field"><label className="label" htmlFor="r-keepmax">Most points kept into a new season</label><input id="r-keepmax" className="input" inputMode="numeric" value={f.season_keep_points ?? ''} onChange={set('season_keep_points')} /></div>
       <div className="field"><label className="label" htmlFor="r-ddays">Days to lodge a dispute</label><input id="r-ddays" className="input" inputMode="numeric" value={f.dispute_days ?? ''} onChange={set('dispute_days')} /></div>
       <label className="check">
         <input type="checkbox" checked={Boolean(f.first_week_grace)} onChange={(e) => { setF({ ...f, first_week_grace: e.target.checked }); setSaved(false); }} />
@@ -251,6 +251,37 @@ function Rules({ refresh }) {
       {saved ? <div className="notice good" role="status">Rules saved.</div> : null}
       <button type="submit" className="btn primary" disabled={busy}>{busy ? 'Saving…' : 'Save rules'}</button>
     </form>
+  );
+}
+
+// Swaps waiting for the Executive.
+function SwapApprovals() {
+  const load = useLoad(() => rpc('get_swaps'), []);
+  const [error, setError] = useState('');
+  const pending = (load.data && load.data.pending) || [];
+  if (!load.data || pending.length === 0) return null;
+  async function decide(s, approve) {
+    if (!window.confirm(`${approve ? 'Approve' : 'Decline'} ${s.nickname}'s swap of 1 ${s.from_activity} for ${s.to_activity}?`)) return;
+    setError('');
+    try { load.setData(await rpc('decide_swap', { p_id: s.id, p_approve: approve })); } catch (err) { setError(err.message); }
+  }
+  return (
+    <div className="stack">
+      <div className="label">Swaps waiting for the Executive</div>
+      <ErrorNote>{error}</ErrorNote>
+      {pending.map((s) => (
+        <div key={s.id} className="card stack">
+          <div className="name" style={{ fontSize: 15 }}>{s.nickname}: 1 {s.from_activity} → {s.to_activity}</div>
+          {s.note ? <div className="small soft">{s.note}</div> : null}
+          {s.is_mine ? <div className="tiny muted">The other member of the Executive has to decide your own swap.</div> : (
+            <div className="actions">
+              <button type="button" className="btn small-btn" onClick={() => decide(s, true)}>Approve</button>
+              <button type="button" className="btn small-btn danger" onClick={() => decide(s, false)}>Decline</button>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -321,6 +352,7 @@ export default function More({ state, email, onState, refresh }) {
       <a className="btn" href="#/disputes">Disputes</a>
       {state.me.is_admin ? (
         <>
+          <SwapApprovals />
           <LeaveApprovals />
           <Members refresh={refresh} meId={state.me.id} />
           <Rules refresh={refresh} />

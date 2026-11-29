@@ -30,6 +30,100 @@ function History({ history, total }) {
   );
 }
 
+const SWAP_QUICK = [['Swim', 'physical'], ['Run', 'physical'], ['Gym', 'physical'], ['Ride', 'physical'], ['Walk', 'physical'], ['Sport', 'physical']];
+
+// After the lock: ask the Executive to swap one session of a goal for something else.
+function SwapPanel({ goals }) {
+  const load = useLoad(() => rpc('get_swaps'), []);
+  const [open, setOpen] = useState(false);
+  const [goal, setGoal] = useState('');
+  const [name, setName] = useState('');
+  const [cat, setCat] = useState('physical');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [sent, setSent] = useState(false);
+  const mine = load.data?.mine || [];
+  const waiting = (id) => mine.filter((s) => s.status === 'pending' && s.from_goal === id).length;
+  const options = goals.filter((g) => g.target - g.done - waiting(g.id) > 0);
+  const STATUS = { pending: 'Waiting for the Executive', approved: 'Approved', declined: 'Declined' };
+
+  async function submit(e) {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      load.setData(await rpc('request_swap', { p_goal: goal || (options[0] && options[0].id), p_activity: name, p_category: cat, p_note: note }));
+      setOpen(false);
+      setSent(true);
+      setName('');
+      setNote('');
+      setGoal('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function cancel(s) {
+    setError('');
+    try { load.setData(await rpc('cancel_swap', { p_id: s.id })); } catch (err) { setError(err.message); }
+  }
+
+  return (
+    <div className="stack">
+      <div className="label">Swaps</div>
+      {mine.map((s) => (
+        <div key={s.id} className="card stack" style={{ gap: 6 }}>
+          <div className="row between" style={{ alignItems: 'flex-start' }}>
+            <span className="name" style={{ fontSize: 15 }}>1 {s.from_activity} → {s.to_activity}</span>
+            <span className={`badge ${s.status === 'approved' ? 'gold-badge' : 'quiet'}`}>{STATUS[s.status]}</span>
+          </div>
+          {s.note ? <span className="small soft">{s.note}</span> : null}
+          {s.decided_name ? <span className="tiny muted">{STATUS[s.status]} by {s.decided_name}</span> : null}
+          {s.status === 'pending' ? <button type="button" className="link-btn" style={{ alignSelf: 'flex-start' }} onClick={() => cancel(s)}>Cancel swap</button> : null}
+        </div>
+      ))}
+      {sent ? <div className="notice good" role="status">Sent to the Executive. Once it's approved, log the new activity.</div> : null}
+      <ErrorNote>{error}</ErrorNote>
+      {open ? (
+        <form className="card stack-lg" onSubmit={submit}>
+          <div className="field">
+            <label className="label" htmlFor="swap-from">Swap one session of</label>
+            <select id="swap-from" className="select" value={goal || (options[0] ? options[0].id : '')} onChange={(e) => setGoal(e.target.value)}>
+              {options.map((g) => <option key={g.id} value={g.id}>{g.activity} ({g.target - g.done - waiting(g.id)} left)</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="swap-to">For</label>
+            <input id="swap-to" className="input" maxLength={40} required placeholder="e.g. Swim" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="chips">
+            {SWAP_QUICK.map(([a, c]) => (
+              <button key={a} type="button" className={`chip${name === a ? ' on' : ''}`} aria-pressed={name === a} onClick={() => { setName(a); setCat(c); }}>{a}</button>
+            ))}
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="swap-type">Type</label>
+            <select id="swap-type" className="select" value={cat} onChange={(e) => setCat(e.target.value)}>
+              {Object.entries(CATEGORY_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="swap-note">Why (optional)</label>
+            <input id="swap-note" className="input" maxLength={280} placeholder="e.g. Pool's open, the oval is flooded" value={note} onChange={(e) => setNote(e.target.value)} />
+          </div>
+          <button type="submit" className="btn primary" disabled={busy || !options.length}>{busy ? 'Sending…' : 'Ask the Executive'}</button>
+          <button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button>
+        </form>
+      ) : (
+        <button type="button" className="btn" disabled={!load.data || !options.length} onClick={() => { setOpen(true); setSent(false); }}>Swap a goal</button>
+      )}
+      <div className="small muted center">Goals are locked, so swaps need the Executive. Once a swap is approved, log the new activity.</div>
+    </div>
+  );
+}
+
 function compare(history, total) {
   const past = history.map((h) => h.declared).filter((n) => n > 0);
   if (past.length === 0) return 'First week on record';
@@ -276,7 +370,7 @@ export default function Goals({ state, userId, week: fixedWeek }) {
           ) : (
             <>
               {data.reason ? <div className="card"><div className="label">Reason for a lighter week</div><div className="small soft">{data.reason}</div></div> : null}
-              <div className="small muted center">After the lock, swaps need the Executive.</div>
+              {week === state.week_start ? <SwapPanel goals={data.goals} /> : <div className="small muted center">After the lock, swaps need the Executive.</div>}
             </>
           )}
           {forOther ? null : <a className="btn" href="#/leave">Sick, injured or away? Take leave</a>}

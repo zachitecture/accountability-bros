@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { rpc } from '../api.js';
 import { makeStamp } from '../image.js';
-import { fmtDate, fmtDuration } from '../format.js';
+import { fmtDate, plural } from '../format.js';
 import { BADGE_INFO, BARS, FRAMES, TIERS, UNLOCKS, emblemURL } from '../rank.js';
 import { ErrorNote, Head, Icon, Loading, RankIcon, avatarBlob, useLoad } from '../ui.jsx';
 
@@ -79,7 +79,7 @@ export default function Rewards({ state }) {
 
   const tier = TIERS[d.rank];
   const next = TIERS[d.rank + 1];
-  const pct = next ? Math.max(0, Math.min(100, Math.round(((d.total_min - tier.hours * 60) / ((next.hours - tier.hours) * 60)) * 100))) : 100;
+  const pct = next ? Math.max(0, Math.min(100, Math.round(((d.points - tier.points) / (next.points - tier.points)) * 100))) : 100;
   const earned = d.badges.filter((b) => b.earned);
   const tags = [['rank', `Rank (${tier.name})`], ['none', 'Nothing'], ...earned.map((b) => [b.key, b.label])];
 
@@ -92,9 +92,9 @@ export default function Rewards({ state }) {
         <img src={emblemURL(d.rank, 160)} width={76} height={76} alt="" />
         <div className="stack grow" style={{ gap: 4 }}>
           <div className="total-num">{tier.name}</div>
-          <div className="small soft">{fmtDuration(d.total_min) || '0 h'} this season{d.carried_min > 0 ? `, ${fmtDuration(d.carried_min)} kept from last season` : ''}</div>
+          <div className="small soft">{plural(d.points, 'point')} this season{d.carried > 0 ? `, ${d.carried} kept from last season` : ''}</div>
           <div className="track" style={{ width: '100%' }} aria-hidden="true"><i style={{ width: `${pct}%` }} /></div>
-          <div className="small">{next ? <><b>{fmtDuration(next.hours * 60 - d.total_min)} to {next.name}</b></> : <b>Top rank</b>}</div>
+          <div className="small">{next ? <b>{plural(next.points - d.points, 'more completed week')} to {next.name}</b> : <b>Top rank</b>}</div>
           <div className="tiny muted">Season {d.season} ends {fmtDate(d.season_end)}.</div>
         </div>
       </div>
@@ -155,16 +155,16 @@ export default function Rewards({ state }) {
         <div className="label">The ranks</div>
         <div className="card" style={{ padding: '4px 14px' }}>
           {TIERS.map((t, i) => {
-            const toGo = t.hours * 60 - d.total_min;
+            const toGo = t.points - d.points;
             let status;
             if (i < d.rank) status = <Icon name="check" size={16} color="var(--accent)" width={2.8} />;
             else if (i === d.rank) status = <span className="small gold" style={{ fontWeight: 700 }}>You</span>;
-            else status = <span className="tiny muted">{i <= d.peak ? 'Unlocked · ' : ''}{fmtDuration(toGo)} to go</span>;
+            else status = <span className="tiny muted">{i <= d.peak ? 'Unlocked · ' : ''}{plural(toGo, 'week')} to go</span>;
             return (
               <div key={t.name} className={`ladder-row${i > d.rank ? ' ahead' : ''}`}>
                 <img src={emblemURL(i, 72)} width={34} height={34} alt="" />
                 <div className="stack grow" style={{ gap: 2 }}>
-                  <span className="name" style={{ fontSize: 14 }}>{t.name} <span className="tiny muted">· {t.hours ? `${t.hours} h` : 'start'}</span></span>
+                  <span className="name" style={{ fontSize: 14 }}>{t.name} <span className="tiny muted">· {t.points ? plural(t.points, 'point') : 'start'}</span></span>
                   <span className="tiny muted">{UNLOCKS[i]}</span>
                 </div>
                 {status}
@@ -185,9 +185,10 @@ export default function Rewards({ state }) {
       </div>
 
       <div className="small muted">
-        Hours are physical sessions, extras included, counted from {fmtDate(d.rewards_start)}. Each session counts for up to 3 hours.
-        Seasons last {d.season_weeks} weeks. A new season starts you with {d.keep_pct}% of your hours (up to {d.keep_max} h),
-        and anything you have unlocked stays unlocked. Badges are yours for good.
+        You earn 1 point for every week where you finish all your goals, counted from {fmtDate(d.rewards_start)}.
+        How many goals you set doesn't change the point; finishing them does. Seasons last {d.season_weeks} weeks.
+        A new season starts you with {d.keep_pct}% of your points (up to {d.keep_max}), and anything you have unlocked
+        stays unlocked. Badges are yours for good.
       </div>
     </main>
   );

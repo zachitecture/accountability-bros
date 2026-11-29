@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { proofUrl, rpc } from '../api.js';
 import { makeStamp } from '../image.js';
 import { addDays, fmtDate, fmtDayTime, fmtDuration, plural } from '../format.js';
-import { Avatar, ErrorNote, Head, Icon, Loading, ProofThumb, RankIcon, avatarBlob, useLoad } from '../ui.jsx';
+import { AvatarZoom, ErrorNote, Head, Icon, Loading, ProofThumb, RankIcon, avatarBlob, useLoad } from '../ui.jsx';
 import { TIERS } from '../rank.js';
 
 function canShareFiles() {
@@ -98,7 +98,7 @@ export default function Member({ state, userId }) {
       {d ? (
         <>
           <div className="row" style={{ gap: 14, alignItems: 'center' }}>
-            <Avatar path={d.avatar_path} name={d.nickname} size={64} rank={d.rank} />
+            <AvatarZoom path={d.avatar_path} name={d.nickname} size={64} rank={d.rank} />
             <div className="grow">
               <Head
                 eyebrow={<>{d.title ? `${d.title} · ` : ''}<RankIcon rank={d.rank} size={14} /> {(TIERS[d.rank] || TIERS[0]).name}</>}
@@ -138,6 +138,17 @@ export default function Member({ state, userId }) {
                 </span>
               </div>
             ))}
+            {d.swaps && d.swaps.length ? (
+              <div className="card stack" style={{ gap: 6 }}>
+                <div className="label">Swaps</div>
+                {d.swaps.map((s) => (
+                  <div key={s.id} className="small">
+                    1 {s.from_activity} → <b>{s.to_activity}</b>
+                    <span className="muted">{s.status === 'approved' ? ` · approved by ${s.decided_name}` : ' · waiting for the Executive'}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {d.reason ? <div className="card"><div className="label">Reason for a lighter week</div><div className="small soft">{d.reason}</div></div> : null}
             {state.me.is_admin && !d.is_me ? <a className="btn" href={`#/goals/${userId}/${d.week_start}`}>Change {d.nickname}'s goals</a> : null}
             {!d.is_me && d.goals.length > 0 ? <a className="link-btn" style={{ alignSelf: 'flex-start' }} href={`#/dispute/new/goals/${userId}:${d.week_start}`}>Dispute these goals</a> : null}

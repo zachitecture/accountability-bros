@@ -28,12 +28,13 @@ alter table public.settings add column if not exists leave_min_days int not null
 -- Clause 13: the handling fee for lodging a dispute, and how many days there are to lodge one.
 alter table public.settings add column if not exists dispute_fee numeric(10,2) not null default 15;
 alter table public.settings add column if not exists dispute_days int not null default 7;
--- Ranks: hours count from this Monday. Seasons are this many weeks long; at the start of a
--- new season a member keeps this share of their hours, up to this many hours.
+-- Ranks: completed weeks count from this Monday. Seasons are this many weeks long; at the start
+-- of a new season a member keeps this share of their points, up to season_keep_points.
 alter table public.settings add column if not exists rewards_start date not null default '2026-11-23';
 alter table public.settings add column if not exists season_weeks int not null default 13;
 alter table public.settings add column if not exists season_keep_pct int not null default 50;
-alter table public.settings add column if not exists season_keep_max int not null default 100;
+alter table public.settings add column if not exists season_keep_max int not null default 100; -- from when ranks were hours; unused
+alter table public.settings add column if not exists season_keep_points int not null default 9;
 
 create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
@@ -172,6 +173,27 @@ create table if not exists public.leave_requests (
 create index if not exists leave_requests_user on public.leave_requests (user_id, start_date);
 alter table public.leave_requests enable row level security;
 revoke all on table public.leave_requests from anon, authenticated;
+
+-- Swaps: after the Monday lock, a member can ask to swap one session of a goal for a
+-- different activity. The Executive approves or declines; an approved swap moves one
+-- session from the old goal to the new one, so the week's total stays the same.
+create table if not exists public.goal_swaps (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  week_start date not null,
+  from_goal uuid references public.goals (id) on delete set null,
+  from_activity text not null,
+  to_activity text not null,
+  to_category text not null check (to_category in ('physical', 'lifestyle', 'recovery')),
+  note text not null default '',
+  status text not null default 'pending' check (status in ('pending', 'approved', 'declined')),
+  decided_by uuid references public.profiles (id) on delete set null,
+  decided_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists goal_swaps_user_week on public.goal_swaps (user_id, week_start);
+alter table public.goal_swaps enable row level security;
+revoke all on table public.goal_swaps from anon, authenticated;
 
 -- Notices of Dispute under Clause 13.
 --   draft      being written; only the member writing it can see it
@@ -584,14 +606,15 @@ end $$;
 
 -- --------------------------------------------------------------- logging ---
 
--- Rank details sent back after logging: the stamp style, hours toward the next rank,
--- and whether this session moved the member up a rank.
-create or replace function public.log_rank(p_user uuid, p_counted int) returns jsonb
+-- Rank details sent back after logging: the stamp style, points, whether this session
+-- completed the week (worth a point), and whether that moved the member up a rank.
+create or replace function public.log_rank(p_user uuid, p_completed boolean) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
-declare r jsonb := public.rank_state(p_user); v_total int := (r->>'total_min')::int;
+declare r jsonb := public.rank_state(p_user); v_points int := (r->>'points')::int;
 begin
-  return jsonb_build_object('style', public.stamp_style(p_user), 'rank_total_min', v_total,
-    'ranked_up', public.rank_index(v_total) > public.rank_index(v_total - p_counted));
+  return jsonb_build_object('style', public.stamp_style(p_user), 'rank_points', v_points,
+    'week_completed', p_completed,
+    'ranked_up', p_completed and public.rank_index(v_points) > public.rank_index(v_points - 1));
 end $$;
 
 -- Record one completed activity. The time is the server's, the week is worked
@@ -603,7 +626,7 @@ declare
   m public.profiles := public.me();
   s public.settings; g public.goals; v_log public.logs;
   v_cur date; v_done int; v_day date; v_short boolean; v_same boolean;
-  v_week_done int; v_week_total int;
+  v_week_done int; v_week_total int; v_was_complete boolean;
 begin
   perform public.roll_goals();
   select * into s from public.settings where id = 1;
@@ -626,6 +649,7 @@ begin
   end if;
 
   v_day := (public.app_now() at time zone m.timezone)::date;
+  v_was_complete := public.week_complete(m.id, v_cur);
   v_short := g.category = 'physical' and p_duration <= s.min_physical_minutes;
   v_same := exists (select 1 from public.logs where goal_id = g.id and local_day = v_day);
 
@@ -642,7 +666,7 @@ begin
     'activity', g.activity, 'category', g.category, 'nickname', m.nickname, 'timezone', m.timezone,
     'done', v_week_done, 'total', v_week_total, 'goal_done', v_done + 1, 'goal_target', g.target,
     'group_name', s.group_name, 'min_physical_minutes', s.min_physical_minutes)
-    || public.log_rank(m.id, case when g.category = 'physical' then least(p_duration, 180) else 0 end);
+    || public.log_rank(m.id, public.week_complete(m.id, v_cur) and not v_was_complete);
 end $$;
 
 -- Record an extra session: something done this week that is not one of the member's
@@ -686,7 +710,7 @@ begin
     'activity', v_activity, 'category', v_category, 'nickname', m.nickname, 'timezone', m.timezone,
     'done', v_week_done, 'total', v_week_total,
     'group_name', s.group_name, 'min_physical_minutes', s.min_physical_minutes)
-    || public.log_rank(m.id, case when v_category = 'physical' then least(p_duration, 180) else 0 end);
+    || public.log_rank(m.id, false);
 end $$;
 
 -- Profile picture: a photo the member uploaded to their own folder, or null to remove it.
@@ -802,6 +826,8 @@ begin
   return v_base || jsonb_build_object(
     'logs', v_logs,
     'rank', (public.rank_state(v_user)->>'rank')::int,
+    'swaps', (select coalesce(jsonb_agg(public.swap_json(w, m.id) order by w.created_at), '[]'::jsonb)
+              from public.goal_swaps w where w.user_id = v_user and w.week_start = v_week and w.status <> 'declined'),
     'badges', (select coalesce(jsonb_agg(x), '[]'::jsonb) from jsonb_array_elements(public.badges_of(v_user)) x where (x->>'earned')::boolean),
     'style', case when v_user = m.id then public.stamp_style(v_user) end,
     'streak', public.streak(v_user),
@@ -1150,11 +1176,17 @@ end $$;
 
 -- --------------------------------------------------------------- rewards ---
 
--- Ranks by hours: Iron 0, Bronze 10, Silver 25, Gold 50, Platinum 80, Diamond 120, Champion 200.
-create or replace function public.rank_index(p_min int) returns int
+-- Ranks used to run on hours. Those functions are retired.
+drop function if exists public.get_leaderboard(text);
+drop function if exists public.rank_minutes(uuid, date, date);
+drop function if exists public.log_rank(uuid, int);
+
+-- Ranks by points, 1 point per completed week (every goal met):
+-- Iron 0, Bronze 2, Silver 4, Gold 7, Platinum 10, Diamond 13, Champion 18.
+create or replace function public.rank_index(p_points int) returns int
 language sql immutable as $$
-  select case when p_min >= 12000 then 6 when p_min >= 7200 then 5 when p_min >= 4800 then 4
-              when p_min >= 3000 then 3 when p_min >= 1500 then 2 when p_min >= 600 then 1 else 0 end
+  select case when p_points >= 18 then 6 when p_points >= 13 then 5 when p_points >= 10 then 4
+              when p_points >= 7 then 3 when p_points >= 4 then 2 when p_points >= 2 then 1 else 0 end
 $$;
 
 -- What each bar colour and frame needs (the best rank a member has ever reached).
@@ -1167,16 +1199,16 @@ language sql immutable as $$
   select case p when 'none' then 0 when 'corners' then 2 when 'keyline' then 4 when 'ice' then 5 when 'champion' then 6 end
 $$;
 
--- Rank minutes: physical sessions (extras included), each counted up to 3 hours.
-create or replace function public.rank_minutes(p_user uuid, p_from date, p_to date) returns int
+-- Points: the number of completed weeks (every goal met) between two Mondays.
+create or replace function public.rank_points(p_user uuid, p_from date, p_to date) returns int
 language sql stable security definer set search_path = public as $$
-  select coalesce(sum(least(l.duration_min, 180)), 0)::int
-  from public.logs l left join public.goals g on g.id = l.goal_id
-  where l.user_id = p_user and coalesce(g.category, l.category) = 'physical'
-    and l.week_start >= p_from and l.week_start < p_to
+  select count(*)::int from (
+    select distinct g.week_start from public.goals g
+    where g.user_id = p_user and g.week_start >= p_from and g.week_start < p_to) w
+  where public.week_complete(p_user, w.week_start)
 $$;
 
--- A member's rank this season. Each new season starts with a share of the hours the member
+-- A member's rank this season. Each new season starts with a share of the points the member
 -- finished the last one with (soft reset). Unlocks follow the best rank ever reached.
 create or replace function public.rank_state(p_user uuid) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
@@ -1190,25 +1222,25 @@ begin
   v_cur := public.week_of(coalesce(v_tz, 'Australia/Melbourne'));
   v_season := greatest(0, floor((v_cur - s.rewards_start)::numeric / v_len))::int;
   for i in 0..v_season loop
-    v_carry := case when i = 0 then 0 else least(s.season_keep_max * 60, v_total * s.season_keep_pct / 100) end;
+    v_carry := case when i = 0 then 0 else least(s.season_keep_points, v_total * s.season_keep_pct / 100) end;
     v_from := s.rewards_start + i * v_len;
-    v_earned := public.rank_minutes(p_user, v_from, v_from + v_len);
+    v_earned := public.rank_points(p_user, v_from, v_from + v_len);
     v_total := v_carry + v_earned;
     v_peak := greatest(v_peak, public.rank_index(v_total));
   end loop;
   return jsonb_build_object(
     'season', v_season + 1, 'season_start', s.rewards_start + v_season * v_len,
     'season_end', s.rewards_start + (v_season + 1) * v_len - 1,
-    'carried_min', v_carry, 'earned_min', v_earned, 'total_min', v_total,
+    'carried', v_carry, 'earned', v_earned, 'points', v_total,
     'rank', public.rank_index(v_total), 'peak', v_peak);
 end $$;
 
--- Badges: earned once, kept for good. Counted from the same start as hours.
+-- Badges: earned once, kept for good. Counted from the same start as ranks.
 create or replace function public.badges_of(p_user uuid) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
 declare
   s public.settings; p public.profiles; v_cur date; w date;
-  v_max_sessions int; v_max_min int; v_extras int; v_now_sessions int; v_now_min int;
+  v_max_sessions int; v_extras int; v_now_sessions int;
   v_run int := 0; v_best int := 0; v_done int := 0; v_raised boolean := false; v_prev int; v_decl int;
   b jsonb := '[]'::jsonb;
 begin
@@ -1218,13 +1250,8 @@ begin
   v_cur := public.week_of(p.timezone);
   select coalesce(max(c), 0) into v_max_sessions from (
     select count(*) c from public.logs where user_id = p_user and week_start >= s.rewards_start group by week_start) x;
-  select coalesce(max(m), 0) into v_max_min from (
-    select sum(least(l.duration_min, 180)) m from public.logs l left join public.goals g on g.id = l.goal_id
-    where l.user_id = p_user and l.week_start >= s.rewards_start and coalesce(g.category, l.category) = 'physical'
-    group by l.week_start) x;
   select count(*) into v_extras from public.logs where user_id = p_user and extra and week_start >= s.rewards_start;
   select count(*) into v_now_sessions from public.logs where user_id = p_user and week_start = v_cur;
-  v_now_min := public.rank_minutes(p_user, v_cur, v_cur + 7);
   select coalesce(sum(target), 0) into v_prev from public.goals where user_id = p_user and week_start = s.rewards_start - 7;
   w := s.rewards_start;
   while w <= v_cur loop
@@ -1245,7 +1272,6 @@ begin
     jsonb_build_object('key', 'five_week', 'label', '5 IN A WEEK', 'earned', v_max_sessions >= 5, 'progress', format('%s of 5 this week', least(v_now_sessions, 5))),
     jsonb_build_object('key', 'seven_week', 'label', '7 IN A WEEK', 'earned', v_max_sessions >= 7, 'progress', format('%s of 7 this week', least(v_now_sessions, 7))),
     jsonb_build_object('key', 'ten_week', 'label', '10 IN A WEEK', 'earned', v_max_sessions >= 10, 'progress', format('%s of 10 this week', least(v_now_sessions, 10))),
-    jsonb_build_object('key', 'big_week', 'label', 'BIG WEEK', 'earned', v_max_min >= 480, 'progress', format('%s of 8 h this week', least(v_now_min / 60, 8))),
     jsonb_build_object('key', 'raised', 'label', 'RAISED THE BAR', 'earned', v_raised, 'progress', ''),
     jsonb_build_object('key', 'extra_mile', 'label', 'EXTRA MILE', 'earned', v_extras >= 5, 'progress', format('%s of 5 extras', least(v_extras, 5))),
     jsonb_build_object('key', 'streak4', 'label', '4-WEEK STREAK', 'earned', v_best >= 4, 'progress', format('%s of 4 in a row', least(v_run, 4))),
@@ -1291,7 +1317,7 @@ begin
     'badges', public.badges_of(m.id),
     'style', public.stamp_style(m.id),
     'rewards_start', s.rewards_start, 'season_weeks', s.season_weeks,
-    'keep_pct', s.season_keep_pct, 'keep_max', s.season_keep_max);
+    'keep_pct', s.season_keep_pct, 'keep_max', s.season_keep_points);
 end $$;
 
 create or replace function public.set_style(p_bar text default null, p_frame text default null, p_tag text default null) returns jsonb
@@ -1321,40 +1347,139 @@ begin
   return public.get_rewards();
 end $$;
 
--- ----------------------------------------------------------- leaderboard ---
+-- ------------------------------------------------------------- standings ---
 
--- Most hours of physical activity: this week, this calendar month, or all time.
-create or replace function public.get_leaderboard(p_period text default 'week') returns jsonb
+-- This season's standings: points (completed weeks, plus what was kept from last season),
+-- then the current streak.
+create or replace function public.get_standings() returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   m public.profiles := public.me();
-  v_period text := coalesce(p_period, 'week');
-  v_week date := public.week_of(m.timezone);
-  v_month date := date_trunc('month', public.app_now() at time zone m.timezone)::date;
-  v_from timestamptz;
+  r jsonb := public.rank_state(m.id);
   v jsonb;
 begin
-  if v_period not in ('week', 'month', 'all') then raise exception 'Unknown period.'; end if;
-  v_from := v_month::timestamp at time zone m.timezone;
   select coalesce(jsonb_agg(jsonb_build_object(
-           'id', x.id, 'nickname', x.nickname, 'title', x.title, 'is_me', x.id = m.id, 'avatar_path', x.avatar_path,
-           'tier', (public.rank_state(x.id)->>'rank')::int, -- their rank (Iron to Champion)
-           'minutes', x.minutes, 'sessions', x.sessions, 'rank', x.rk) -- their place on the leaderboard
-           order by x.rk, x.nickname), '[]'::jsonb)
+           'id', x.id, 'nickname', x.nickname, 'title', x.title, 'avatar_path', x.avatar_path, 'is_me', x.id = m.id,
+           'points', x.points, 'tier', x.tier, 'streak', x.streak, 'place', x.place)
+           order by x.place, x.nickname), '[]'::jsonb)
     into v
   from (
-    select p.id, p.nickname, p.title, p.avatar_path, t.minutes, t.sessions, rank() over (order by t.minutes desc) as rk
+    select p.id, p.nickname, p.title, p.avatar_path,
+      (st.r->>'points')::int as points, (st.r->>'rank')::int as tier, k.streak,
+      rank() over (order by (st.r->>'points')::int desc, k.streak desc) as place
     from public.profiles p
-    cross join lateral (
-      select coalesce(sum(l.duration_min), 0)::int as minutes, count(l.id)::int as sessions
-      from public.logs l left join public.goals g on g.id = l.goal_id
-      where l.user_id = p.id and coalesce(g.category, l.category) = 'physical'
-        and (v_period = 'all'
-          or (v_period = 'week' and l.week_start = v_week)
-          or (v_period = 'month' and l.logged_at >= v_from))) t
+    cross join lateral (select public.rank_state(p.id) as r) st
+    cross join lateral (select public.streak(p.id) as streak) k
     where p.active
   ) x;
-  return jsonb_build_object('period', v_period, 'week_start', v_week, 'month_start', v_month, 'members', v);
+  return jsonb_build_object('season', r->'season', 'season_start', r->'season_start', 'season_end', r->'season_end', 'members', v);
+end $$;
+
+-- ----------------------------------------------------------------- swaps ---
+
+create or replace function public.swap_json(w public.goal_swaps, p_viewer uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', w.id, 'user_id', w.user_id, 'nickname', (select nickname from public.profiles where id = w.user_id),
+    'week_start', w.week_start, 'from_goal', w.from_goal, 'from_activity', w.from_activity, 'to_activity', w.to_activity,
+    'to_category', w.to_category, 'note', w.note, 'status', w.status, 'created_at', w.created_at,
+    'decided_name', (select nickname from public.profiles where id = w.decided_by), 'decided_at', w.decided_at,
+    'is_mine', w.user_id = p_viewer)
+$$;
+
+create or replace function public.get_swaps() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.profiles := public.me();
+  v_cur date := public.week_of(m.timezone);
+begin
+  return jsonb_build_object(
+    'week_start', v_cur,
+    'locked', public.edit_until(m.id, v_cur) is null,
+    'mine', (select coalesce(jsonb_agg(public.swap_json(w, m.id) order by w.created_at desc), '[]'::jsonb)
+             from public.goal_swaps w where w.user_id = m.id and w.week_start = v_cur),
+    'pending', case when m.is_admin then
+                 (select coalesce(jsonb_agg(public.swap_json(w, m.id) order by w.created_at), '[]'::jsonb)
+                  from public.goal_swaps w join public.profiles p on p.id = w.user_id
+                  where w.status = 'pending' and w.week_start = public.week_of(p.timezone))
+               else '[]'::jsonb end);
+end $$;
+
+-- Ask to swap one session of a goal for something else. Only after the lock (before it,
+-- members change their goals themselves) and only for this week.
+create or replace function public.request_swap(p_goal uuid, p_activity text, p_category text, p_note text default '') returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.profiles := public.me();
+  g public.goals; v_cur date := public.week_of(m.timezone);
+  v_activity text := btrim(coalesce(p_activity, '')); v_left int;
+begin
+  select * into g from public.goals where id = p_goal and user_id = m.id;
+  if g.id is null then raise exception 'That goal was not found.'; end if;
+  if g.week_start <> v_cur then raise exception 'Swaps are only for this week''s goals.'; end if;
+  if public.edit_until(m.id, v_cur) is not null then
+    raise exception 'Your goals are not locked yet, so just change them on the Goals screen.';
+  end if;
+  if length(v_activity) < 1 or length(v_activity) > 40 then raise exception 'Say what you will do instead (up to 40 characters).'; end if;
+  if coalesce(p_category, '') not in ('physical', 'lifestyle', 'recovery') then raise exception 'Unknown activity type.'; end if;
+  if lower(v_activity) = lower(g.activity) then raise exception 'That is the same activity.'; end if;
+  v_left := g.target - (select count(*) from public.logs l where l.goal_id = g.id)
+            - (select count(*) from public.goal_swaps w where w.from_goal = g.id and w.status = 'pending');
+  if v_left < 1 then raise exception 'All of "%" is already done or waiting on a swap.', g.activity; end if;
+  insert into public.goal_swaps (user_id, week_start, from_goal, from_activity, to_activity, to_category, note, created_at)
+    values (m.id, v_cur, g.id, g.activity, v_activity, p_category, left(btrim(coalesce(p_note, '')), 280), public.app_now());
+  return public.get_swaps();
+end $$;
+
+create or replace function public.cancel_swap(p_id uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare m public.profiles := public.me();
+begin
+  delete from public.goal_swaps where id = p_id and user_id = m.id and status = 'pending';
+  if not found then raise exception 'Only a swap still waiting for the Executive can be cancelled.'; end if;
+  return public.get_swaps();
+end $$;
+
+-- The Executive decides, never on their own swap. Approving moves one session from the old
+-- goal to the new activity (adding to a goal of the same name and type if there is one).
+create or replace function public.decide_swap(p_id uuid, p_approve boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.profiles := public.me();
+  w public.goal_swaps; g public.goals; t public.profiles; v_done int; v_to uuid;
+begin
+  if not m.is_admin then raise exception 'Only the Executive can decide a swap.'; end if;
+  select * into w from public.goal_swaps where id = p_id for update;
+  if w.id is null or w.status <> 'pending' then raise exception 'That swap is not waiting for a decision.'; end if;
+  if w.user_id = m.id then raise exception 'Another member of the Executive has to decide your own swap.'; end if;
+  select * into t from public.profiles where id = w.user_id;
+  if w.week_start <> public.week_of(t.timezone) then raise exception 'That week has finished.'; end if;
+  if p_approve then
+    select * into g from public.goals where id = w.from_goal for update;
+    if g.id is null then raise exception 'The goal being swapped no longer exists. Decline this one.'; end if;
+    select count(*) into v_done from public.logs where goal_id = g.id;
+    if g.target - v_done < 1 then raise exception 'All of "%" is already done, so there is nothing left to swap.', g.activity; end if;
+    if g.target = 1 then
+      update public.goal_swaps set from_goal = null where from_goal = g.id and id <> w.id;
+      delete from public.goals where id = g.id;
+    else
+      update public.goals set target = target - 1 where id = g.id;
+    end if;
+    select id into v_to from public.goals
+      where user_id = w.user_id and week_start = w.week_start and lower(activity) = lower(w.to_activity) and category = w.to_category
+      limit 1;
+    if v_to is not null then
+      update public.goals set target = least(14, target + 1) where id = v_to;
+    else
+      insert into public.goals (user_id, week_start, activity, category, target, position, created_at)
+        values (w.user_id, w.week_start, w.to_activity, w.to_category, 1,
+                coalesce((select max(position) + 1 from public.goals where user_id = w.user_id and week_start = w.week_start), 0),
+                public.app_now());
+    end if;
+  end if;
+  update public.goal_swaps set status = case when p_approve then 'approved' else 'declined' end,
+    decided_by = m.id, decided_at = public.app_now() where id = w.id;
+  return public.get_swaps();
 end $$;
 
 -- -------------------------------------------------------------- disputes ---
@@ -1812,7 +1937,7 @@ begin
   if p_patch ? 'dispute_fee' then s.dispute_fee := (p_patch->>'dispute_fee')::numeric; end if;
   if p_patch ? 'dispute_days' then s.dispute_days := (p_patch->>'dispute_days')::int; end if;
   if p_patch ? 'season_keep_pct' then s.season_keep_pct := (p_patch->>'season_keep_pct')::int; end if;
-  if p_patch ? 'season_keep_max' then s.season_keep_max := (p_patch->>'season_keep_max')::int; end if;
+  if p_patch ? 'season_keep_points' then s.season_keep_points := (p_patch->>'season_keep_points')::int; end if;
   if p_patch ? 'first_week_grace' then s.first_week_grace := coalesce((p_patch->>'first_week_grace')::boolean, s.first_week_grace); end if;
   if p_patch ? 'join_code' then
     v_code := upper(btrim(coalesce(p_patch->>'join_code', '')));
@@ -1827,12 +1952,12 @@ begin
   if s.dispute_fee < 0 or s.dispute_fee > 1000 then raise exception 'The dispute fee must be between 0 and 1000.'; end if;
   if s.dispute_days < 1 or s.dispute_days > 90 then raise exception 'Days to lodge a dispute must be between 1 and 90.'; end if;
   if s.season_keep_pct < 0 or s.season_keep_pct > 100 then raise exception 'The share of hours kept must be between 0 and 100.'; end if;
-  if s.season_keep_max < 0 or s.season_keep_max > 1000 then raise exception 'The most hours kept must be between 0 and 1000.'; end if;
+  if s.season_keep_points < 0 or s.season_keep_points > 100 then raise exception 'The most points kept must be between 0 and 100.'; end if;
   update public.settings set group_name = s.group_name, min_goals = s.min_goals,
     min_physical_minutes = s.min_physical_minutes, forfeit_per_member = s.forfeit_per_member,
     forfeit_due_days = s.forfeit_due_days, join_code = s.join_code, first_week_grace = s.first_week_grace,
     leave_min_days = s.leave_min_days, dispute_fee = s.dispute_fee, dispute_days = s.dispute_days,
-    season_keep_pct = s.season_keep_pct, season_keep_max = s.season_keep_max
+    season_keep_pct = s.season_keep_pct, season_keep_points = s.season_keep_points
   where id = 1;
   return to_jsonb(s);
 end $$;
@@ -1848,12 +1973,14 @@ declare
   api text[] := array['get_state', 'join_group', 'update_my_profile', 'get_week', 'save_goals', 'log_activity',
     'undo_log', 'get_group', 'get_member', 'get_kitty', 'issue_forfeit', 'excuse_week', 'add_entry', 'set_paid',
     'delete_entry', 'list_members', 'update_member', 'get_admin_settings', 'update_settings', 'is_member',
-    'get_leave', 'request_leave', 'cancel_leave', 'decide_leave', 'get_leaderboard', 'get_feed', 'react_to_log',
+    'get_leave', 'request_leave', 'cancel_leave', 'decide_leave', 'get_standings', 'get_feed', 'react_to_log',
+    'get_swaps', 'request_swap', 'cancel_swap', 'decide_swap',
     'log_extra', 'set_avatar', 'set_member_avatar', 'get_rewards', 'set_style', 'list_disputes', 'get_dispute', 'save_dispute', 'delete_dispute', 'ask_ombudsman', 'give_advice', 'lodge_dispute',
     'second_dispute', 'add_findings', 'decide_dispute', 'withdraw_dispute'];
   internal text[] := array['app_now', 'safe_tz', 'week_of', 'lock_at', 'me', 'week_complete', 'streak', 'edit_until',
     'leave_days', 'on_leave', 'eligible_count', 'roll_goals', 'dispute_json', 'money_text', 'reactions_json',
-    'rank_index', 'bar_unlock', 'frame_unlock', 'rank_minutes', 'rank_state', 'badges_of', 'stamp_style', 'log_rank'];
+    'rank_index', 'bar_unlock', 'frame_unlock', 'rank_points', 'rank_state', 'badges_of', 'stamp_style', 'log_rank',
+    'swap_json'];
 begin
   for r in
     select p.oid::regprocedure as sig, p.proname
