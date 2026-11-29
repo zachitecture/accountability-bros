@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { proofUrl, rpc } from '../api.js';
 import { makeStamp } from '../image.js';
 import { addDays, fmtDate, fmtDayTime, fmtDuration, plural } from '../format.js';
-import { Avatar, ErrorNote, Head, Icon, Loading, ProofThumb, RankIcon, avatarBlob, useLoad } from '../ui.jsx';
+import { AvatarZoom, ErrorNote, Head, Icon, Loading, ProofThumb, RankIcon, avatarBlob, useLoad } from '../ui.jsx';
 import { TIERS } from '../rank.js';
 
 function canShareFiles() {
@@ -98,7 +98,7 @@ export default function Member({ state, userId }) {
       {d ? (
         <>
           <div className="row" style={{ gap: 14, alignItems: 'center' }}>
-            <Avatar path={d.avatar_path} name={d.nickname} size={64} rank={d.rank} />
+            <AvatarZoom path={d.avatar_path} name={d.nickname} size={64} rank={d.rank} />
             <div className="grow">
               <Head
                 eyebrow={<>{d.title ? `${d.title} · ` : ''}<RankIcon rank={d.rank} size={14} /> {(TIERS[d.rank] || TIERS[0]).name}</>}

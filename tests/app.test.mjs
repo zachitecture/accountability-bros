@@ -217,17 +217,18 @@ try {
   await shot(page, 'profile-picture');
   ok('profile picture: upload and show it');
 
-  // ---- rewards: 24 h 25 min so far is Bronze; Ocean is unlocked, Slate is not
+  // ---- rewards: 4 completed weeks so far (12 Oct to 2 Nov) is Silver; Royal needs Gold
   await page.goto(`${APP}/#/rewards`);
   await page.getByRole('heading', { name: 'Your rank' }).waitFor();
-  await page.getByText('35 min to Silver').waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Slate bar, unlocks at Silver' }).isDisabled(), true);
+  await page.getByText('4 points this season').waitFor();
+  await page.getByText('3 more completed weeks to Gold').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Royal bar, unlocks at Gold' }).isDisabled(), true);
   await page.getByRole('button', { name: 'Ocean bar', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('button[aria-label="Ocean bar"]')?.getAttribute('aria-pressed') === 'true');
   await page.waitForFunction(() => document.querySelector('img.stamp-img'));
   await page.waitForTimeout(400);
-  await shot(page, 'rewards-bronze');
-  ok('rewards: Bronze from past hours, Ocean chosen, Slate still locked');
+  await shot(page, 'rewards-silver-start');
+  ok('rewards: Silver from 4 completed weeks, Ocean chosen, Royal still locked');
 
   // ---- Tuesday 6:14 pm: goals are locked, log a gym session
   await fake.setNow(TUE_614PM);
@@ -238,6 +239,7 @@ try {
   await shot(page, 'goals-next-week-carry');
   await page.getByRole('button', { name: 'This week' }).click();
   await page.getByText('Locked since Monday 11:59 pm').waitFor();
+  await page.getByRole('button', { name: /Save/ }).waitFor({ state: 'detached' }); // next week's editor goes once this week loads
   assert.equal(await page.getByRole('button', { name: /Save/ }).count(), 0);
   await shot(page, 'goals-locked');
   ok('after Monday the week is read-only');
@@ -285,7 +287,6 @@ try {
   await page.getByRole('heading', { name: 'Your stamp' }).waitFor();
   await page.getByText('3 / 7').waitFor();
   await page.getByText('Time set by the app: Tue 10 Nov, 6:14 pm').waitFor();
-  await page.getByText('You reached Silver!', { exact: false }).waitFor(); // 52 more minutes passes 25 h
   const size = await page.locator('img.stamp-img').evaluate(async (img) => { await img.decode(); return [img.naturalWidth, img.naturalHeight]; });
   assert.deepEqual(size, [1080, 1440]);
   const stampUrl = await page.locator('img.stamp-img').getAttribute('src');
@@ -349,7 +350,7 @@ try {
   await page.getByRole('heading', { name: 'Your stamp' }).waitFor();
   await page.getByText('Extra activity', { exact: true }).waitFor();
   await page.getByText('An extra, so your weekly tally stays at 3 / 7').waitFor();
-  await page.getByText('2 h added to the leaderboard').waitFor();
+  assert.equal(await page.getByText('+1 point').count(), 0); // extras never earn points
   assert.match(await page.locator('img.stamp-img').getAttribute('alt'), /Khov, Hike, 2 h, extra/);
   const extraB64 = await page.evaluate(async () => {
     const buf = await (await fetch(document.querySelector('img.stamp-img').src)).arrayBuffer();
@@ -376,16 +377,17 @@ try {
   assert.equal(await mine.locator('.avatar img').count(), 1);
   ok('group lists all 14 with tallies, streaks, extras and pictures');
 
-  await page.getByRole('button', { name: 'Leaderboard' }).click();
+  await page.getByRole('button', { name: 'Standings' }).click();
   const khovRow = page.locator('a.member', { hasText: 'Khov' });
-  await khovRow.getByText('5 h 23 min').waitFor(); // 61 + 90 + 52 minutes of goals, plus the 2-hour extra hike
-  // Icons show each member's rank, not their place: Khov is 1st and Silver; Gilly is Bronze.
+  await khovRow.locator('.points-col', { hasText: '4' }).waitFor(); // 4 completed weeks
+  // Icons show each member's rank: Khov and Gilly are Silver (4 weeks); Manny has 3 (one week excused) so Bronze.
   assert.equal(await khovRow.locator('img.rank-icon').getAttribute('alt'), 'Silver');
-  assert.equal(await page.locator('a.member', { hasText: 'Gilly' }).locator('img.rank-icon').getAttribute('alt'), 'Bronze');
-  await shot(page, 'leaderboard');
-  await page.getByRole('button', { name: 'All time' }).click();
-  await page.locator('a.member').first().waitFor();
+  assert.equal(await page.locator('a.member', { hasText: 'Gilly' }).locator('img.rank-icon').getAttribute('alt'), 'Silver');
+  assert.equal(await page.locator('a.member', { hasText: 'Manny' }).locator('img.rank-icon').getAttribute('alt'), 'Bronze');
   assert.equal(await page.locator('a.member').count(), 14);
+  const pts = await page.locator('.points-col').allInnerTexts();
+  assert.deepEqual(pts.map(Number), [...pts.map(Number)].sort((a, b) => b - a)); // highest points first
+  await shot(page, 'standings');
   await page.getByRole('button', { name: 'Feed', exact: true }).click();
   const first = page.locator('.feed-item').first();
   await first.getByText('Hike · 2 h').waitFor();
@@ -396,7 +398,7 @@ try {
   assert.equal(await top.getByRole('button', { name: /^Love/ }).isDisabled(), true); // not your own
   assert.equal(await page.getByText('Bench 80 kg x 5').count(), 0); // notes never reach the feed
   await page.getByRole('button', { name: 'Tallies' }).click();
-  ok('leaderboard and feed');
+  ok('standings and feed');
 
   // Silver unlocks Slate and the corner marks.
   await page.goto(`${APP}/#/rewards`);
@@ -419,6 +421,11 @@ try {
 
   await mine.click();
   await page.getByRole('heading', { name: 'Khov' }).waitFor();
+  // Tap the profile picture to see it full size.
+  await page.getByRole('button', { name: 'See Khov\'s picture full size' }).click();
+  await page.getByRole('dialog', { name: 'Khov\'s picture' }).locator('img').waitFor();
+  await shot(page, 'picture-zoom');
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   await page.getByText('Gym · 52 min').waitFor();
   await page.getByText('Bench 80 kg x 5').waitFor(); // private note, shown only to Khov
   await page.waitForFunction(() => document.querySelectorAll('.thumb img').length >= 1);
@@ -434,7 +441,7 @@ try {
   await page.getByRole('button', { name: 'Previous week' }).click();
   await page.getByText('Week of Mon 2 Nov').waitFor();
   await page.getByText('7 of 7 done').waitFor();
-  ok('member record shows proof photos and past weeks');
+  ok('member record shows proof photos and past weeks; picture opens full size');
 
   // ---- the Kitty
   await page.getByRole('link', { name: 'Kitty' }).click();

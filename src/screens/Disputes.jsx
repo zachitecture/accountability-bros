@@ -69,7 +69,7 @@ export function Disputes({ state }) {
   return (
     <main className="screen">
       <a className="back" href="#/kitty"><Icon name="back" size={18} width={2.4} />The Kitty</a>
-      <Head eyebrow="Clause 13" title="Disputes" />
+      <Head eyebrow="Clause 23" title="Disputes" />
       {load.loading && !load.data ? <Loading /> : null}
       <ErrorNote onRetry={load.reload}>{load.error}</ErrorNote>
       {load.data ? (
@@ -301,7 +301,7 @@ export function Dispute({ state, id }) {
       <ErrorNote onRetry={load.reload}>{load.error}</ErrorNote>
       {d ? (
         <>
-          <Head eyebrow="Notice of Dispute · Clause 13" title={STATUS[d.status]} />
+          <Head eyebrow="Notice of Dispute · Clause 23" title={STATUS[d.status]} />
 
           <div className="card row" style={{ alignItems: 'flex-start' }}>
             {d.log_photo ? <ProofThumb path={d.log_photo} label={d.subject_label} /> : null}

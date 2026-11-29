@@ -3,7 +3,7 @@
 A free web app for a 14-member Messenger group chat that keeps each other accountable on weekly
 exercise goals. **The chat stays the home.** Members log a session in the app, the app stamps their
 photo (name, activity, duration, server time, tally X/Y) and they share that image to the chat. The app
-keeps the records: goals, tallies, streaks, ranks, the Kitty (forfeits), leave and disputes, and
+keeps the records: goals, tallies, streaks, ranks (1 point per completed week), the Kitty (forfeits), leave and disputes, and
 enforces the group's Terms of Reference.
 
 Owner: Khov (repo `zachitecture/accountability-bros`). The group is non-technical, so anything a
@@ -57,11 +57,11 @@ every new screen or flow gets a step in `tests/app.test.mjs`.
 | --- | --- | --- |
 | Goals, lock, carry-over | `save_goals`, `get_week`, `edit_until`, `roll_goals` | `screens/Goals.jsx` |
 | Logging, extras, stamp | `log_activity`, `log_extra`, `undo_log` | `screens/Log.jsx`, `image.js` (`makeStamp`, `compressPhoto`) |
-| Group, feed, leaderboard | `get_group`, `get_feed`, `react_to_log`, `get_leaderboard` | `screens/Group.jsx`, `screens/Feed.jsx` |
+| Group, feed, standings | `get_group`, `get_feed`, `react_to_log`, `get_standings` | `screens/Group.jsx`, `screens/Feed.jsx` |
 | Ranks, seasons, badges, stamp style | `rank_state`, `badges_of`, `stamp_style`, `set_style` | `rank.js`, `screens/Rewards.jsx` |
 | Kitty (forfeits, fees) | `get_kitty`, `issue_forfeit`, `set_paid` | `screens/Kitty.jsx` |
-| Disputes (Clause 13) | `save_dispute` ... `decide_dispute` | `screens/Disputes.jsx` |
-| Leave (Clause 9) | `request_leave`, `decide_leave` | `screens/Leave.jsx` |
+| Disputes (Clause 23) | `save_dispute` ... `decide_dispute` | `screens/Disputes.jsx` |
+| Leave (Clause 19) | `request_leave`, `decide_leave` | `screens/Leave.jsx` |
 | Members, roles, rules | `update_member`, `update_settings` | `screens/More.jsx` |
 
 Tests: `tests/harness.mjs` (local Postgres), `tests/fake-supabase.mjs` (local stand-in for the Supabase

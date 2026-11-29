@@ -12,7 +12,7 @@ The chat stays the home. The app is a link you add to your phone's home screen.
 | --- | --- |
 | Log | Pick a goal (or log something extra), enter the time, take a photo, add a private note, get the stamped image, share it |
 | Goals | Last week's goals carry over automatically; change them until Monday 11:59 pm; take leave |
-| Group | Everyone's tally and streak, and a leaderboard of physical hours; tap a member for their record |
+| Group | Everyone's tally and streak, the feed, and season standings; tap a member for their record |
 | Kitty | What is in the Kitty, what is owed, forfeits and fees; disputes (Clause 13) |
 | More | Your name and profile picture; for admins, the member list, the rules, and long sick leave to approve |
 
@@ -27,12 +27,12 @@ The Ombudsman inquires and the Executive decides; nobody decides a dispute they 
 Extras: sessions that are not one of your goals. They never change the weekly tally; physical ones
 count toward the leaderboard. The stamp says EXTRA where the tally goes.
 
-Ranks: hours of physical sessions (extras included, each session counted up to 3 h) since Mon 23 Nov 2026
-climb Iron, Bronze 10 h, Silver 25 h, Gold 50 h, Platinum 80 h, Diamond 120 h, Champion 200 h. Each rank
-colours the picture ring, tally and rank badge, and unlocks a bar colour or frame for the stamp (More >
-Rank, badges and stamp style). Seasons last 13 weeks; a new season keeps 50% of your hours, up to 100 h
-(both adjustable in the rules), and unlocks stay. Badges (weekly sessions, big week, raised the bar,
-extras, streaks, completed weeks) are kept for good.
+Ranks: 1 point for every completed week (every goal met), however many goals, counted from Mon 23 Nov 2026.
+Iron, Bronze 2, Silver 4, Gold 7, Platinum 10, Diamond 13, Champion 18. Each rank colours the picture ring,
+tally and rank badge, and unlocks a bar colour or frame for the stamp (More > Rank, badges and stamp style).
+Seasons last 13 weeks; a new season keeps 50% of your points, up to 9 (both adjustable in the rules), and
+unlocks stay. The Group tab's Standings list ranks the season by points, then streak. Badges (sessions in a
+week, raised the bar, extras, streaks, completed weeks) are kept for good.
 
 Not in yet: the Terms of Reference page, notifications, watch data.
 

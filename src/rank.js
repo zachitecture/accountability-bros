@@ -1,14 +1,15 @@
-// Ranks, stamp styles and badges. The rules live in the database (rank_index,
+// Ranks, stamp styles and badges. A rank point is a completed week (every goal met).
+// The rules live in the database (rank_index,
 // bar_unlock, frame_unlock, badges_of); this file only describes how they look.
 
 export const TIERS = [
-  { name: 'Iron', hours: 0, hi: '#B4BAC0', lo: '#4B5056', tally: '#FFFFFF', ring: '#B4BAC0', mark: 'c1' },
-  { name: 'Bronze', hours: 10, hi: '#E9AE78', lo: '#7E4A22', tally: '#E8A971', ring: '#B9773F', mark: 'c2' },
-  { name: 'Silver', hours: 25, hi: '#F4F6F8', lo: '#8D96A0', tally: '#E6EAEE', ring: '#A9B1BA', mark: 'c3' },
-  { name: 'Gold', hours: 50, hi: '#F9DC7E', lo: '#B5862A', tally: '#F2CF6B', ring: '#D4A93F', mark: 'star' },
-  { name: 'Platinum', hours: 80, hi: '#D4F5F0', lo: '#4F9C95', tally: '#BFEDE6', ring: '#5FAFA7', mark: 'star2' },
-  { name: 'Diamond', hours: 120, hi: '#D8E8FF', lo: '#4D7FE0', tally: '#BCD6FF', ring: '#5B8DEB', mark: 'gem' },
-  { name: 'Champion', hours: 200, hi: '#FFE38C', lo: '#D9482E', tally: 'grad', ring: '#E8743A', mark: 'crown' },
+  { name: 'Iron', points: 0, hi: '#B4BAC0', lo: '#4B5056', tally: '#FFFFFF', ring: '#B4BAC0', mark: 'c1' },
+  { name: 'Bronze', points: 2, hi: '#E9AE78', lo: '#7E4A22', tally: '#E8A971', ring: '#B9773F', mark: 'c2' },
+  { name: 'Silver', points: 4, hi: '#F4F6F8', lo: '#8D96A0', tally: '#E6EAEE', ring: '#A9B1BA', mark: 'c3' },
+  { name: 'Gold', points: 7, hi: '#F9DC7E', lo: '#B5862A', tally: '#F2CF6B', ring: '#D4A93F', mark: 'star' },
+  { name: 'Platinum', points: 10, hi: '#D4F5F0', lo: '#4F9C95', tally: '#BFEDE6', ring: '#5FAFA7', mark: 'star2' },
+  { name: 'Diamond', points: 13, hi: '#D8E8FF', lo: '#4D7FE0', tally: '#BCD6FF', ring: '#5B8DEB', mark: 'gem' },
+  { name: 'Champion', points: 18, hi: '#FFE38C', lo: '#D9482E', tally: 'grad', ring: '#E8743A', mark: 'crown' },
 ];
 
 // Best to worst: Midnight, Royal, Slate, Ocean, Forest. The better the colour, the higher the rank.
@@ -42,7 +43,6 @@ export const BADGE_INFO = {
   five_week: 'Log 5 sessions in one week.',
   seven_week: 'Log 7 sessions in one week.',
   ten_week: 'Log 10 sessions in one week.',
-  big_week: 'Log 8 hours of physical sessions in one week.',
   raised: 'Declare more goals than the week before, and finish every one.',
   extra_mile: 'Log 5 extras on top of your goals.',
   streak4: 'Every goal met, 4 weeks in a row.',

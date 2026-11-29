@@ -1,24 +1,15 @@
 import React, { useState } from 'react';
 import { rpc } from '../api.js';
-import { fmtDate, fmtDuration, plural } from '../format.js';
+import { fmtDate, plural } from '../format.js';
 import { Avatar, ErrorNote, Head, Icon, Loading, RankIcon, useLoad } from '../ui.jsx';
 import Feed from './Feed.jsx';
 
-const PERIODS = [['week', 'This week'], ['month', 'This month'], ['all', 'All time']];
-
-// Most hours of physical activity. Lifestyle and recovery goals do not count here.
-function Leaderboard() {
-  const [period, setPeriod] = useState('week');
-  const load = useLoad(() => rpc('get_leaderboard', { p_period: period }), [period]);
+// This season's standings: points (completed weeks), then the current streak.
+function Standings() {
+  const load = useLoad(() => rpc('get_standings'), []);
   const rows = load.data?.members || [];
-  const top = Math.max(1, ...rows.map((r) => r.minutes));
   return (
     <div className="stack">
-      <div className="chips" role="group" aria-label="Period">
-        {PERIODS.map(([k, label]) => (
-          <button key={k} type="button" className={`chip${period === k ? ' on' : ''}`} aria-pressed={period === k} onClick={() => setPeriod(k)}>{label}</button>
-        ))}
-      </div>
       {load.loading && !load.data ? <Loading /> : null}
       <ErrorNote onRetry={load.reload}>{load.error}</ErrorNote>
       {load.data ? (
@@ -26,12 +17,13 @@ function Leaderboard() {
           <div className="cols">
             <span style={{ width: 28 }}>#</span>
             <span className="grow">Member</span>
-            <span style={{ width: 110, textAlign: 'right' }}>Hours</span>
+            <span style={{ width: 60, textAlign: 'right' }}>Points</span>
+            <span style={{ width: 48, textAlign: 'right' }}>Streak</span>
           </div>
           {rows.map((r) => (
             <a key={r.id} href={`#/member/${r.id}`} className={`card member${r.is_me ? ' selected' : ''}`}
-              aria-label={`Number ${r.rank}, ${r.nickname}: ${fmtDuration(r.minutes)} over ${plural(r.sessions, 'session')}`}>
-              <span className={`rank${r.rank === 1 && r.minutes > 0 ? ' first' : ''}`}>{r.rank}</span>
+              aria-label={`Number ${r.place}, ${r.nickname}: ${plural(r.points, 'point')}, ${r.streak} week streak`}>
+              <span className={`rank${r.place === 1 && r.points > 0 ? ' first' : ''}`}>{r.place}</span>
               <Avatar path={r.avatar_path} name={r.nickname} size={36} rank={r.tier} />
               <span className="stack grow" style={{ gap: 3 }}>
                 <span className="row wrap" style={{ gap: 8 }}>
@@ -39,15 +31,16 @@ function Leaderboard() {
                   <RankIcon rank={r.tier} />
                   {r.is_me ? <span className="badge you">You</span> : null}
                 </span>
-                <span className="tiny muted">{plural(r.sessions, 'session')}</span>
+                {r.title ? <span className="tiny muted">{r.title}</span> : null}
               </span>
-              <span className="done-col" style={{ width: 110 }}>
-                <span>{r.minutes > 0 ? fmtDuration(r.minutes) : '0 h'}</span>
-                <span className="track" aria-hidden="true" style={{ width: 110 }}><i style={{ width: `${Math.round((r.minutes / top) * 100)}%` }} /></span>
+              <span className="points-col">{r.points}</span>
+              <span className="streak-col">
+                <span className={`streak-num${r.streak === 0 ? ' zero' : ''}`}>{r.streak}</span>
+                <span className="tiny soft">wk</span>
               </span>
             </a>
           ))}
-          <div className="small muted center">Hours of physical sessions logged{period === 'week' ? ' this week' : period === 'month' ? ' this calendar month' : ''}.</div>
+          <div className="small muted center">Season {load.data.season}, until {fmtDate(load.data.season_end)}. 1 point for every week you finish all your goals.</div>
         </>
       ) : null}
     </div>
@@ -69,10 +62,10 @@ export default function Group({ state }) {
       <div className="seg three" role="group" aria-label="What to show">
         <button type="button" aria-pressed={view === 'week'} onClick={() => setView('week')}>Tallies</button>
         <button type="button" aria-pressed={view === 'feed'} onClick={() => setView('feed')}>Feed</button>
-        <button type="button" aria-pressed={view === 'board'} onClick={() => setView('board')}>Leaderboard</button>
+        <button type="button" aria-pressed={view === 'board'} onClick={() => setView('board')}>Standings</button>
       </div>
 
-      {view === 'board' ? <Leaderboard /> : null}
+      {view === 'board' ? <Standings /> : null}
       {view === 'feed' ? <Feed state={state} /> : null}
       {view === 'week' && load.loading && !load.data ? <Loading /> : null}
       {view === 'week' ? <ErrorNote onRetry={load.reload}>{load.error}</ErrorNote> : null}

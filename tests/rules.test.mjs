@@ -401,16 +401,16 @@ await test('private notes: only the member who logged the session sees them', as
   assert.equal('note' in l, false); // not sent back for the stamp
 });
 
-await test('leaderboard: most hours of physical activity', async () => {
-  const week = await call(rad, 'get_leaderboard', { p_period: 'week' });
-  assert.equal(week.members[0].nickname, 'Khov');
-  assert.equal(week.members[0].minutes, 50);
-  assert.equal(week.members[0].rank, 1);
-  assert.equal(week.members.length, 6);
-  const all = await call(rad, 'get_leaderboard', { p_period: 'all' });
-  const k = all.members.find((m) => m.nickname === 'Khov');
-  assert.ok(k.minutes > 50 && k.sessions > 1);
-  await fails(call(rad, 'get_leaderboard', { p_period: 'year' }), /Unknown period/);
+await test('standings: points (completed weeks) first, then streak', async () => {
+  const st = await call(rad, 'get_standings');
+  assert.equal(st.members.length, 6);
+  assert.equal(st.members[0].place, 1);
+  for (let i = 1; i < st.members.length; i += 1) {
+    const [x, y] = [st.members[i - 1], st.members[i]];
+    assert.ok(x.points > y.points || (x.points === y.points && x.streak >= y.streak), 'sorted by points, then streak');
+  }
+  assert.equal(st.season, 1);
+  await fails(call(rad, 'get_leaderboard'), /does not exist|permission denied/); // the hours leaderboard is gone
 });
 
 await test('feed: everyone\'s activities, one reaction each, never your own', async () => {
@@ -438,11 +438,11 @@ await test('feed: everyone\'s activities, one reaction each, never your own', as
   await fails(call(stranger, 'get_feed'), /not joined/);
 });
 
-await test('extras: not in the tally, physical ones count on the leaderboard, disputable', async () => {
+await test('extras: not in the tally or the points, disputable', async () => {
   const khovRow = async (who) => (await call(who, 'get_group')).members.find((m) => m.nickname === 'Khov');
-  const hours = async () => (await call(khov, 'get_leaderboard', { p_period: 'week' })).members.find((m) => m.nickname === 'Khov').minutes;
+  const points = async () => (await call(khov, 'get_standings')).members.find((m) => m.nickname === 'Khov').points;
   const before = await khovRow(khov);
-  const minutesBefore = await hours();
+  const pointsBefore = await points();
   await fails(call(khov, 'log_extra', { p_activity: ' ', p_category: 'physical', p_duration: 30, p_photo_path: `${khov}/x0.jpg` }), /Say what you did/);
   await fails(call(khov, 'log_extra', { p_activity: 'Hike', p_category: 'physical', p_duration: 30, p_photo_path: `${rad}/x0.jpg` }), /proof photo/);
   await fails(call(khov, 'log_extra', { p_activity: 'Hike', p_category: 'cardio', p_duration: 30, p_photo_path: `${khov}/x0.jpg` }), /Unknown activity type/);
@@ -455,7 +455,7 @@ await test('extras: not in the tally, physical ones count on the leaderboard, di
   const read = await call(khov, 'log_extra', { p_activity: 'Reading', p_category: 'lifestyle', p_duration: 30, p_photo_path: `${khov}/x2.jpg` });
   const after = await khovRow(gilly);
   assert.deepEqual([after.done, after.total, after.extras], [before.done, before.total, 2]);
-  assert.equal(await hours(), minutesBefore + 120); // physical extras count, lifestyle ones do not
+  assert.equal(await points(), pointsBefore); // extras never earn points
   const feed = (await call(gilly, 'get_feed', { p_limit: 2 })).items;
   assert.deepEqual(feed.map((i) => [i.activity, i.extra, i.category]), [['Reading', true, 'lifestyle'], ['Hike', true, 'physical']]);
   const mine = (await call(khov, 'get_member', { p_user: khov })).logs.filter((l) => l.extra);
@@ -478,7 +478,7 @@ await test('profile pictures: your own uploaded photo, shown to the group', asyn
   assert.equal((await call(rad, 'get_group')).members.find((m) => m.nickname === 'Khov').avatar_path, `${khov}/face.jpg`);
   assert.equal((await call(rad, 'get_feed', { p_limit: 1 })).items[0].avatar_path, `${khov}/face.jpg`);
   assert.equal((await call(rad, 'get_member', { p_user: khov })).avatar_path, `${khov}/face.jpg`);
-  assert.equal((await call(rad, 'get_leaderboard')).members.find((m) => m.nickname === 'Khov').avatar_path, `${khov}/face.jpg`);
+  assert.equal((await call(rad, 'get_standings')).members.find((m) => m.nickname === 'Khov').avatar_path, `${khov}/face.jpg`);
   const l = await call(khov, 'log_extra', { p_activity: 'Walk', p_category: 'physical', p_duration: 30, p_photo_path: `${khov}/x3.jpg` });
   assert.equal(l.avatar_path, `${khov}/face.jpg`); // goes on the stamp
   await call(khov, 'undo_log', { p_log_id: l.id });
@@ -625,65 +625,63 @@ await test('schema.sql can be run a second time without harm', async () => {
   await fails(call(khov, 'streak', { p_user: khov }), /permission denied/);
 });
 
-// ---- ranks, badges and seasons. Hours count from Mon 23 Nov 2026.
+// ---- ranks, badges, swaps and seasons. Points count from Mon 23 Nov 2026.
 let rk;
 const rkExtra = (name, cat, min) => call(rk, 'log_extra', { p_activity: name, p_category: cat, p_duration: min, p_photo_path: `${rk}/${name}-${Math.random()}.jpg` });
-const bulk = (uid, week, n, min) => db.query(`insert into public.logs (user_id, extra, activity, category, week_start, local_day, duration_min, photo_path, logged_at)
-  select '${uid}', true, 'Bulk', 'physical', '${week}', '${week}', ${min}, '${uid}/bulk-${week}-' || i || '.jpg', '${week}T01:00:00Z' from generate_series(1, ${n}) i`);
+const logGoal = (uid, goal, tag) => call(uid, 'log_activity', { p_goal_id: goal, p_duration: 45, p_photo_path: `${uid}/${tag}-${Math.random()}.jpg` });
+// Complete n weeks in a row (one goal, done once each), straight into the database.
+const completeWeeks = (uid, from, n) => db.query(`with w as (select '${from}'::date + 7 * i as wk from generate_series(0, ${n - 1}) i),
+  g as (insert into public.goals (user_id, week_start, activity, category, target) select '${uid}', wk, 'Bulk', 'physical', 1 from w returning id, week_start)
+  insert into public.logs (user_id, goal_id, week_start, local_day, duration_min, photo_path, logged_at)
+  select '${uid}', g.id, g.week_start, g.week_start, 30, '${uid}/bulk-' || g.id || '.jpg', g.week_start::timestamptz + interval '12 hours' from g`);
 
-await test('ranks: physical hours since the start date, each session counted up to 3 hours', async () => {
+await test('ranks: 1 point per completed week since the start date', async () => {
   await setNow('2026-12-29T00:00:00Z'); // Tue 29 Dec, 11 am in Melbourne
   rk = await newUser('ranky@example.com');
   await call(rk, 'join_group', { p_code: 'NEWCODE1', p_nickname: 'Ranky', p_timezone: 'Australia/Melbourne' });
   let x = await call(rk, 'get_rewards');
-  assert.deepEqual([x.season, x.season_start, x.season_end, x.rank, x.total_min], [1, '2026-11-23', '2027-02-21', 0, 0]);
+  assert.deepEqual([x.season, x.season_start, x.season_end, x.rank, x.points], [1, '2026-11-23', '2027-02-21', 0, 0]);
   assert.deepEqual(x.style, { rank: 0, bar: 'forest', frame: 'none', tag: 'rank', tag_label: '' });
-  let l = await rkExtra('Hike', 'physical', 300);
-  assert.deepEqual([l.rank_total_min, l.ranked_up], [180, false]); // 5 hours counts as 3
-  await rkExtra('Reading', 'lifestyle', 120); // not physical, so not counted
-  for (let i = 0; i < 3; i += 1) await rkExtra(`Run${i}`, 'physical', 120);
-  l = await rkExtra('Swim', 'physical', 60);
-  assert.deepEqual([l.rank_total_min, l.ranked_up, l.style.rank], [600, true, 1]); // 10 hours: Bronze
-  // Sessions before the start date never count.
-  await db.query(`insert into public.logs (user_id, extra, activity, category, week_start, local_day, duration_min, photo_path, logged_at)
-    values ('${rk}', true, 'Old', 'physical', '2026-11-16', '2026-11-16', 600, '${rk}/old.jpg', '2026-11-16T01:00:00Z')`);
-  x = await call(rk, 'get_rewards');
-  assert.deepEqual([x.total_min, x.rank, x.peak], [600, 1, 1]);
-  // Rank shows across the app; the style only to its owner.
+  // Extras never earn points.
+  for (const n of ['Hike', 'Reading', 'Run0', 'Run1', 'Swim']) {
+    const e = await rkExtra(n, n === 'Reading' ? 'lifestyle' : 'physical', 60);
+    assert.deepEqual([e.rank_points, e.week_completed], [0, false]);
+  }
+  // Joined mid-week: 3 goals. The point comes with the session that finishes the week.
+  let w = await call(rk, 'save_goals', { p_week: '2026-12-28', p_goals: [{ activity: 'Gym', category: 'physical', target: 3 }] });
+  let l;
+  for (let i = 0; i < 3; i += 1) l = await logGoal(rk, w.goals[0].id, 'g1');
+  assert.deepEqual([l.week_completed, l.rank_points, l.ranked_up], [true, 1, false]);
+  // Weeks before the start date never count.
+  await completeWeeks(rk, '2026-11-09', 2);
+  assert.equal((await call(rk, 'get_rewards')).points, 1);
+  // Next week: raise it to 4 before the lock, finish all 4: second point, Bronze.
+  await setNow('2027-01-03T23:00:00Z'); // Mon 4 Jan, 10 am
+  w = await call(rk, 'get_week');
+  assert.equal(w.carried, true);
+  w = await call(rk, 'save_goals', { p_week: '2027-01-04', p_goals: [{ id: w.goals[0].id, activity: 'Gym', category: 'physical', target: 4 }] });
+  for (let i = 0; i < 4; i += 1) l = await logGoal(rk, w.goals[0].id, 'g2');
+  assert.deepEqual([l.week_completed, l.rank_points, l.ranked_up, l.style.rank], [true, 2, true, 1]);
+  // Rank shows across the app; the stamp style only to its owner.
   assert.equal((await call(khov, 'get_group')).members.find((m) => m.nickname === 'Ranky').rank, 1);
   assert.equal((await call(khov, 'get_feed', { p_limit: 1 })).items[0].rank, 1);
-  // The leaderboard shows each member's rank (tier) separately from their place on the board.
-  const ranks = Object.fromEntries((await call(khov, 'get_group')).members.map((m) => [m.nickname, m.rank]));
-  const lb = (await call(khov, 'get_leaderboard', { p_period: 'all' })).members;
-  assert.deepEqual(lb.map((m) => [m.nickname, m.tier]), lb.map((m) => [m.nickname, ranks[m.nickname]]));
-  assert.ok(lb.some((m) => m.rank !== m.tier));
+  const st = (await call(khov, 'get_standings')).members.find((m) => m.nickname === 'Ranky');
+  assert.deepEqual([st.points, st.tier, st.streak], [2, 1, 2]);
   const seen = await call(khov, 'get_member', { p_user: rk });
   assert.deepEqual([seen.rank, seen.style], [1, null]);
   await fails(call(khov, 'rank_state', { p_user: rk }), /permission denied/);
 });
 
-await test('badges: sessions and hours in a week, extras, raised the bar, streaks', async () => {
-  let b = Object.fromEntries((await call(rk, 'get_rewards')).badges.map((x) => [x.key, x]));
-  assert.equal(b.five_week.earned, true); // 6 sessions this week, any type
-  assert.deepEqual([b.seven_week.earned, b.seven_week.progress], [false, '6 of 7 this week']);
-  assert.equal(b.big_week.earned, true); // 10 counted hours this week
-  assert.equal(b.extra_mile.earned, true); // 6 extras
-  assert.equal(b.raised.earned, false);
-  // Joined mid-week: 3 goals, all done.
-  let w = await call(rk, 'save_goals', { p_week: '2026-12-28', p_goals: [{ activity: 'Gym', category: 'physical', target: 3 }] });
-  for (let i = 0; i < 3; i += 1) await call(rk, 'log_activity', { p_goal_id: w.goals[0].id, p_duration: 45, p_photo_path: `${rk}/g1-${i}.jpg` });
-  // Next week: raise it to 4 before the lock, and finish all 4.
-  await setNow('2027-01-03T23:00:00Z'); // Mon 4 Jan, 10 am
-  w = await call(rk, 'get_week');
-  assert.equal(w.carried, true);
-  w = await call(rk, 'save_goals', { p_week: '2027-01-04', p_goals: [{ id: w.goals[0].id, activity: 'Gym', category: 'physical', target: 4 }] });
-  for (let i = 0; i < 4; i += 1) await call(rk, 'log_activity', { p_goal_id: w.goals[0].id, p_duration: 45, p_photo_path: `${rk}/g2-${i}.jpg` });
-  b = Object.fromEntries((await call(rk, 'get_rewards')).badges.map((x) => [x.key, x]));
-  assert.equal(b.raised.earned, true);
+await test('badges: sessions in a week, raised the bar, extras, streaks; no hours badge', async () => {
+  const b = Object.fromEntries((await call(rk, 'get_rewards')).badges.map((x) => [x.key, x]));
+  assert.equal(b.big_week, undefined);
+  assert.equal(b.five_week.earned, true); // 8 sessions in the week of 28 Dec (extras count here)
+  assert.equal(b.seven_week.earned, true);
+  assert.deepEqual([b.ten_week.earned, b.ten_week.progress], [false, '4 of 10 this week']);
+  assert.equal(b.extra_mile.earned, true); // 5 extras
+  assert.equal(b.raised.earned, true); // 3 goals, then 4, all done
   assert.deepEqual([b.streak4.earned, b.streak4.progress], [false, '2 of 4 in a row']);
   assert.equal(b.done10.progress, '2 of 10 weeks');
-  assert.deepEqual((await call(khov, 'get_member', { p_user: rk })).badges.map((x) => x.key).sort(),
-    ['big_week', 'extra_mile', 'five_week', 'raised', 'seven_week']); // 9 sessions in the week of 28 Dec
 });
 
 await test('stamp style: only what your best rank has unlocked', async () => {
@@ -698,24 +696,28 @@ await test('stamp style: only what your best rank has unlocked', async () => {
   assert.equal((await call(rk, 'get_member', { p_user: rk })).style.bar, 'ocean'); // for sharing an old stamp again
 });
 
-await test('seasons: a new season keeps half your hours, up to 100; unlocks stay', async () => {
-  await bulk(rk, '2027-01-11', 15, 200); // 15 more sessions, 3 hours each counted
+await test('seasons: a new season keeps half your points, up to 9; unlocks stay', async () => {
+  await completeWeeks(rk, '2027-01-11', 5); // 2 + 5 = 7 points: Gold
   const s1 = await call(rk, 'get_rewards');
-  assert.equal(s1.rank, 3); // Gold
+  assert.deepEqual([s1.points, s1.rank], [7, 3]);
   await call(rk, 'set_style', { p_bar: 'royal', p_frame: 'corners' });
   await setNow('2027-02-21T23:00:00Z'); // Mon 22 Feb: season 2
   const s2 = await call(rk, 'get_rewards');
-  assert.deepEqual([s2.season, s2.season_start, s2.carried_min, s2.earned_min], [2, '2027-02-22', Math.floor(s1.total_min / 2), 0]);
-  assert.deepEqual([s2.rank, s2.peak], [2, 3]); // back to Silver, but Gold's unlocks stay
-  assert.deepEqual([s2.style.rank, s2.style.bar, s2.style.frame], [2, 'royal', 'corners']);
-  await bulk(rk, '2027-03-01', 60, 180); // a huge season: Champion
-  assert.equal((await call(rk, 'get_rewards')).rank, 6);
-  await setNow('2027-05-23T23:00:00Z'); // Mon 24 May: season 3
+  assert.deepEqual([s2.season, s2.season_start, s2.carried, s2.earned, s2.points], [2, '2027-02-22', 3, 0, 3]);
+  assert.deepEqual([s2.rank, s2.peak], [1, 3]); // back to Bronze, but Gold's unlocks stay
+  assert.deepEqual([s2.style.rank, s2.style.bar, s2.style.frame], [1, 'royal', 'corners']);
+  await completeWeeks(rk, '2027-02-22', 13); // a perfect season: 3 + 13 = 16, Diamond
+  assert.equal((await call(rk, 'get_rewards')).rank, 5);
+  await setNow('2027-05-23T23:00:00Z'); // Mon 24 May: season 3 starts with 8
+  await completeWeeks(rk, '2027-05-24', 13); // 8 + 13 = 21: Champion
   const s3 = await call(rk, 'get_rewards');
-  assert.deepEqual([s3.season, s3.carried_min, s3.rank, s3.peak], [3, 6000, 4, 6]); // kept 100 h at most: Platinum
+  assert.deepEqual([s3.season, s3.carried, s3.points, s3.rank], [3, 8, 21, 6]);
+  await setNow('2027-08-22T23:00:00Z'); // Mon 23 Aug: season 4 keeps 9 at most
+  const s4 = await call(rk, 'get_rewards');
+  assert.deepEqual([s4.season, s4.carried, s4.rank, s4.peak], [4, 9, 3, 6]);
   await call(rk, 'set_style', { p_frame: 'champion' });
   await fails(call(khov, 'update_settings', { p_patch: { season_keep_pct: 101 } }), /between 0 and 100/);
-  await fails(call(khov, 'update_settings', { p_patch: { season_keep_max: -1 } }), /between 0 and 1000/);
+  await fails(call(khov, 'update_settings', { p_patch: { season_keep_points: -1 } }), /between 0 and 100/);
   await call(khov, 'update_settings', { p_patch: { season_keep_pct: 25 } });
   assert.equal((await call(rk, 'get_rewards')).keep_pct, 25);
   await call(khov, 'update_settings', { p_patch: { season_keep_pct: 50 } });
