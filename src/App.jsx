@@ -102,7 +102,7 @@ export default function App() {
 
   const [page, a, b] = route;
   let screen;
-  if (page === 'leave') screen = <Leave />;
+  if (page === 'leave') screen = <Leave state={state} />;
   else if (page === 'rewards') screen = <Rewards key={state.me.avatar_path || ''} state={state} />;
   else if (page === 'disputes') screen = <Disputes state={state} />;
   else if (page === 'dispute' && a === 'new' && b) screen = <DisputeNew key={`${b}-${route[3] || ''}`} kind={b} target={route[3] || null} />;

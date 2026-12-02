@@ -34,6 +34,7 @@ export default function Log({ state }) {
   const [extraMode, setExtraMode] = useState(false); // logging something that is not one of this week's goals
   const [extraName, setExtraName] = useState('');
   const [extraCat, setExtraCat] = useState('physical');
+  const [did, setDid] = useState(''); // for a general goal: what they actually did
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [result, setResult] = useState(null); // { log, blob, url, fileName }
@@ -52,6 +53,12 @@ export default function Log({ state }) {
   const entered = hours !== '' || minutes !== '';
   const mins = Number(hours || 0) * 60 + Number(minutes || 0);
   const short = !extraMode && category === 'physical' && entered && mins <= minMinutes;
+  // Clause 15(a): the same activity a second time today only counts if declared or approved first.
+  const doingName = selected ? (selected.generic ? did.trim() : selected.activity) : '';
+  const doing = doingName.toLowerCase();
+  const already = (week.data?.counted_today || []).filter((a) => a === doing).length;
+  const secondOk = selected && ((selected.doubles && already === 1) || (week.data?.doubles_ok || []).includes(doing));
+  const secondNotCounted = !extraMode && doing && already > 0 && !secondOk;
 
   useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.url); }, [photo]);
   useEffect(() => () => { if (selfie) URL.revokeObjectURL(selfie.url); }, [selfie]);
@@ -104,6 +111,7 @@ export default function Log({ state }) {
     setError('');
     if (!extraMode && !selected) return;
     if (extraMode && !extraName.trim()) { setError('Say what you did.'); return; }
+    if (!extraMode && selected.generic && !did.trim()) { setError(`Say what you did for "${selected.activity}".`); return; }
     if (!Number.isInteger(mins) || mins < 1) { setError('Enter how long it took.'); return; }
     if (mins > 1440) { setError('That is more than a day. Check the hours and minutes.'); return; }
     if (!photo) { setError('Add a proof photo first.'); return; }
@@ -113,7 +121,7 @@ export default function Log({ state }) {
       setBusy('Logging…');
       const log = extraMode
         ? await rpc('log_extra', { p_activity: extraName.trim(), p_category: extraCat, p_duration: mins, p_photo_path: path, p_note: note })
-        : await rpc('log_activity', { p_goal_id: selected.id, p_duration: mins, p_photo_path: path, p_note: note });
+        : await rpc('log_activity', { p_goal_id: selected.id, p_duration: mins, p_photo_path: path, p_note: note, p_activity: selected.generic ? did.trim() : null });
       setBusy('Stamping…');
       const blob = await makeStamp(photo.blob, log, selfie ? selfie.blob : null, await avatarBlob(log.avatar_path));
       const fileName = log.extra
@@ -156,6 +164,7 @@ export default function Log({ state }) {
     setExtraMode(false);
     setExtraName('');
     setExtraCat('physical');
+    setDid('');
     setHours('');
     setMinutes('');
     setGoalId(null);
@@ -193,7 +202,8 @@ export default function Log({ state }) {
           {log.extra ? null : log.flag_short
             ? <Tick warn>{fmtDuration(log.duration_min)} is not over the {log.min_physical_minutes} minute minimum, so it is flagged for the group</Tick>
             : log.category === 'physical' ? <Tick>{fmtDuration(log.duration_min)}, over the {log.min_physical_minutes} minute minimum</Tick> : null}
-          {log.flag_same_day ? <Tick warn>Second {log.activity} logged today, so it is flagged for the group</Tick> : null}
+          {log.flag_same_day ? <Tick warn>Your second {log.activity} today, so it is kept as an extra and doesn't count toward your tally (Clause 15(a))</Tick> : null}
+          {log.double_ok ? <Tick>A second {log.activity} today that counts: declared on Monday or approved first</Tick> : null}
         </div>
         <ErrorNote>{error}</ErrorNote>
         <div className="stack push">
@@ -235,6 +245,8 @@ export default function Log({ state }) {
           <div className="sub">
             {week.data.on_leave
               ? 'You are on leave this week, so nothing is required. No forfeit applies.'
+              : state.missed
+              ? 'You missed Monday\'s deadline. You can still declare this week for a late fee, repeat your last Full Week for free, or take the week as Unpaid Leave.'
               : state.locked
               ? 'This week locked on Monday night with nothing declared. You can set next week\'s goals now.'
               : state.grace
@@ -242,7 +254,7 @@ export default function Log({ state }) {
                 : 'Declare what you are aiming for this week, then come back here to log it.'}
           </div>
         </div>
-        <a className="btn primary" href="#/goals">{state.locked ? 'Set next week\'s goals' : 'Declare this week'}</a>
+        <a className="btn primary" href="#/goals">{state.locked && !state.missed ? 'Set next week\'s goals' : 'Declare this week'}</a>
         {extraButton()}
       </main>
     );
@@ -260,7 +272,7 @@ export default function Log({ state }) {
           </div>
         </div>
         {extraButton('btn primary')}
-        <div className="small muted center">Extras count toward the leaderboard, not your tally.</div>
+        <div className="small muted center">Extras go on your record and the feed, not your tally.</div>
         <a className="btn" href="#/group">See the group</a>
       </main>
     );
@@ -288,11 +300,33 @@ export default function Log({ state }) {
         <button type="button" className={`card card-btn${extraMode ? ' selected' : ''}`} aria-pressed={extraMode} onClick={() => setExtraMode(true)}>
           <span className="stack" style={{ gap: 3 }}>
             <span className="name">Something extra</span>
-            <span className="sub">Not one of your goals. Counts toward the leaderboard, not your tally.</span>
+            <span className="sub">Not one of your goals, so it doesn't count toward your tally.</span>
           </span>
           <Icon name={extraMode ? 'circleCheck' : 'plus'} size={24} color={extraMode ? 'var(--accent)' : 'var(--dim)'} />
         </button>
       </div>
+
+      {!extraMode && selected && selected.generic ? (
+        <div className="stack">
+          <div className="field">
+            <label className="label" htmlFor="did">What did you do for "{selected.activity}"?</label>
+            <input id="did" className="input" maxLength={40} placeholder="e.g. Swim" value={did} onChange={(e) => setDid(e.target.value)} />
+          </div>
+          <div className="chips">
+            {EXTRA_QUICK.filter(([, c]) => c === selected.category).map(([a]) => (
+              <button key={a} type="button" className={`chip${did === a ? ' on' : ''}`} aria-pressed={did === a} onClick={() => setDid(a)}>{a}</button>
+            ))}
+          </div>
+          <div className="tiny muted">General goal: different activities each count, even on the same day.</div>
+        </div>
+      ) : null}
+
+      {secondNotCounted ? (
+        <div className="notice error" role="status">
+          You've already done a {doingName} today. A second one only counts if you declared double sessions on Monday, or the President or VP approved it first. Otherwise it is saved as an extra.
+          <div style={{ marginTop: 8 }}><a className="btn small-btn" href="#/goals">Ask first</a></div>
+        </div>
+      ) : null}
 
       {extraMode ? (
         <div className="stack">
@@ -310,8 +344,7 @@ export default function Log({ state }) {
             <select id="extra-type" className="select" value={extraCat} onChange={(e) => setExtraCat(e.target.value)}>
               {Object.entries(CATEGORY_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
-            <div className="tiny muted">Only Physical extras count toward the leaderboard.</div>
-          </div>
+                      </div>
         </div>
       ) : null}
 

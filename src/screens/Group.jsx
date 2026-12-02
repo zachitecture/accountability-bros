@@ -3,6 +3,7 @@ import { rpc } from '../api.js';
 import { fmtDate, plural } from '../format.js';
 import { Avatar, ErrorNote, Head, Icon, Loading, RankIcon, useLoad } from '../ui.jsx';
 import Feed from './Feed.jsx';
+import { LEAVE_NAME } from './Leave.jsx';
 
 // This season's standings: points (completed weeks), then the current streak.
 function Standings() {
@@ -87,7 +88,7 @@ export default function Group({ state }) {
                     <span className="name" style={{ fontSize: 15 }}>{m.nickname}</span>
                     <RankIcon rank={m.rank} />
                     {m.is_me ? <span className="badge you">You</span> : null}
-                    {m.on_leave ? <span className="badge quiet">On leave</span> : null}
+                    {m.on_leave ? <span className="badge quiet">{LEAVE_NAME[m.leave_kind] || 'On leave'}</span> : null}
                     {m.flags > 0 ? <span className="badge flag">{m.flags} flagged</span> : null}
                   </span>
                   {m.title ? <span className="tiny muted">{m.title}</span> : null}

@@ -4,6 +4,7 @@ import { makeStamp } from '../image.js';
 import { addDays, fmtDate, fmtDayTime, fmtDuration, plural } from '../format.js';
 import { AvatarZoom, ErrorNote, Head, Icon, Loading, ProofThumb, RankIcon, avatarBlob, useLoad } from '../ui.jsx';
 import { TIERS } from '../rank.js';
+import { LEAVE_NAME } from './Leave.jsx';
 
 function canShareFiles() {
   try {
@@ -27,10 +28,16 @@ export default function Member({ state, userId }) {
 
   async function undo(log) {
     const mine = d.is_me;
-    if (!window.confirm(mine ? 'Undo this entry?' : `Remove this entry from ${d.nickname}'s record?`)) return;
+    let reason = null;
+    if (mine) {
+      if (!window.confirm('Undo this entry?')) return;
+    } else {
+      reason = window.prompt(`Why is this entry being removed from ${d.nickname}'s record? Only to fix a technical fault or carry out a ruling. Everyone will see the reason.`);
+      if (reason === null) return;
+    }
     setError('');
     try {
-      await rpc('undo_log', { p_log_id: log.id });
+      await rpc('undo_log', { p_log_id: log.id, p_reason: reason });
       load.reload();
     } catch (e) {
       setError(e.message);
@@ -119,7 +126,7 @@ export default function Member({ state, userId }) {
             <button type="button" className="icon-btn" aria-label="Previous week" onClick={() => setWeek(addDays(d.week_start, -7))}><Icon name="back" size={18} width={2.4} /></button>
             <div className="center">
               <div className="name" style={{ fontSize: 15 }}>Week of {fmtDate(d.week_start)}</div>
-              <div className="small muted">{done} of {total} done{d.on_leave ? ' · on leave' : ''}{d.excused ? ' · excused' : ''}</div>
+              <div className="small muted">{done} of {total} done{d.leave_kind ? ` · ${LEAVE_NAME[d.leave_kind]}` : ''}{d.excused ? ' · excused' : ''}</div>
             </div>
             <button type="button" className="icon-btn" aria-label="Next week" disabled={isCurrent} onClick={() => setWeek(addDays(d.week_start, 7))}><Icon name="next" size={18} width={2.4} /></button>
           </div>
@@ -139,7 +146,19 @@ export default function Member({ state, userId }) {
               </div>
             ))}
             {d.reason ? <div className="card"><div className="label">Reason for a lighter week</div><div className="small soft">{d.reason}</div></div> : null}
-            {state.me.is_admin && !d.is_me ? <a className="btn" href={`#/goals/${userId}/${d.week_start}`}>Change {d.nickname}'s goals</a> : null}
+            {d.requests && d.requests.length ? (
+              <div className="card stack" style={{ gap: 6 }}>
+                <div className="label">Approved swaps and double sessions</div>
+                {d.requests.map((r) => (
+                  <div key={r.id} className="small">
+                    {r.kind === 'swap' ? `1 ${r.from_activity} → ${r.to_activity}` : `A second ${r.from_activity} on ${fmtDate(r.day, false)}`}
+                    {r.reason ? <span className="soft"> · {r.kind === 'swap' ? `injury: ${r.reason}` : r.reason}</span> : null}
+                    <span className="tiny muted"> · approved by {r.decided_name}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {state.me.is_admin && !d.is_me ? <a className="btn" href={`#/goals/${userId}/${d.week_start}`}>Fix a fault in {d.nickname}'s goals</a> : null}
             {!d.is_me && d.goals.length > 0 ? <a className="link-btn" style={{ alignSelf: 'flex-start' }} href={`#/dispute/new/goals/${userId}:${d.week_start}`}>Dispute these goals</a> : null}
           </div>
 
@@ -157,12 +176,12 @@ export default function Member({ state, userId }) {
                   <div className="row wrap" style={{ gap: 6 }}>
                     {l.extra ? <span className="badge extra">Extra</span> : null}
                     {l.flag_short ? <span className="badge flag">Under {state.settings.min_physical_minutes} min</span> : null}
-                    {l.flag_same_day ? <span className="badge flag">Second that day</span> : null}
+                    {l.flag_same_day ? <span className="badge flag">Second that day: not counted</span> : null}
                   </div>
                   <div className="row wrap" style={{ gap: 16 }}>
                     {d.is_me ? <button type="button" className="link-btn" disabled={Boolean(stamping)} onClick={() => restamp(l, index)}>{stamping === l.id ? 'Making stamp…' : 'Share stamp'}</button> : null}
                     {l.can_undo ? <button type="button" className="link-btn" onClick={() => undo(l)}>{d.is_me ? 'Undo' : 'Remove entry'}</button> : null}
-                    {d.is_me || new Date(state.now).getTime() - new Date(l.logged_at).getTime() > state.settings.dispute_days * 86400000 ? null : <a className="link-btn" href={`#/dispute/new/log/${l.id}`}>Dispute</a>}
+                    {d.is_me || new Date(state.now) > new Date(l.dispute_until) ? null : <a className="link-btn" href={`#/dispute/new/log/${l.id}`}>Dispute</a>}
                   </div>
                 </div>
               </div>
@@ -178,6 +197,19 @@ export default function Member({ state, userId }) {
                 </button>
                 <button type="button" className="btn" onClick={closeStamp}>Close</button>
               </div>
+            </div>
+          ) : null}
+
+          {d.changes && d.changes.length ? (
+            <div className="stack">
+              <div className="label">Changes to this record</div>
+              {d.changes.map((c) => (
+                <div key={c.id} className="card stack" style={{ gap: 4 }}>
+                  <div className="small">{c.what}</div>
+                  <div className="small soft">Reason: {c.reason}</div>
+                  <div className="tiny muted">{c.by ? `By ${c.by}, ` : ''}{fmtDayTime(c.at, state.me.timezone)}</div>
+                </div>
+              ))}
             </div>
           ) : null}
 

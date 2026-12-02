@@ -97,6 +97,8 @@ async function seed(khov) {
   await fake.db.exec(`update public.profiles set title = 'Vice President', sort_order = 2, joined_at = '2026-10-01' where id = ${lit(khov)}`);
   // Count rank hours from the start of the seeded history, so there is something to rank.
   await fake.db.exec(`update public.settings set rewards_start = '2026-10-12'`);
+  // The seeded history starts in October: run it all under the Terms that took effect on 30 Nov.
+  await fake.db.exec(`update public.settings set terms_start = '2026-10-05'`);
   for (const [i, n] of [7, 7, 6, 7].entries()) await seedWeek(khov, WEEKS[i], 'Gym', n, n);
   for (const [nick, title, tz, joined, order, activity, past, cur] of OTHERS) {
     const uid = await fake.newUser(`${nick.toLowerCase()}@example.com`);
@@ -173,8 +175,8 @@ try {
   await page.getByRole('link', { name: 'Declare this week' }).click();
   await page.getByRole('heading', { name: 'Declare your week' }).waitFor();
   await page.getByText('Locks Monday at 11:59 pm').waitFor();
-  // Last week's goals carried over; start this week from scratch instead.
-  await page.getByText('Carried over from last week.', { exact: false }).first().waitFor();
+  // Last week was a Full Week, so its goals were repeated; start this week from scratch instead.
+  await page.getByText('Repeated from your last Full Week.', { exact: false }).first().waitFor();
   const clearRows = async () => { while (await page.locator('.goal-edit').count()) await page.locator('.goal-edit').first().getByRole('button', { name: /^Remove/ }).click(); };
   await clearRows();
   await page.getByRole('button', { name: 'Gym', exact: true }).click();
@@ -192,7 +194,7 @@ try {
   // Under the minimum without a reason is refused.
   await page.getByRole('button', { name: 'Next week' }).click();
   await page.getByText('Locks Mon 16 Nov at 11:59 pm').waitFor();
-  await page.getByText('They carry over automatically when the week starts').waitFor();
+  await page.getByText('If you log at least one session this week, they are repeated automatically').waitFor();
   await clearRows();
   await page.getByRole('button', { name: 'Walk', exact: true }).click();
   await page.getByRole('button', { name: 'Save 1 goal' }).click();
@@ -234,15 +236,26 @@ try {
   await fake.setNow(TUE_614PM);
   await page.goto(`${APP}/#/goals`);
   await page.reload();
-  await page.getByText('They carry over automatically when the week starts').waitFor(); // next week: this week's goals, ready to carry
-  assert.equal(await page.locator('.goal-edit').count(), 3); // Gym, Soccer training, Run
+  await page.getByText('If you log at least one session this week, they are repeated automatically').waitFor(); // next week: the last Full Week
+  assert.equal(await page.locator('.goal-edit').count(), 1); // Gym x7, from the week of 2 Nov
   await shot(page, 'goals-next-week-carry');
   await page.getByRole('button', { name: 'This week' }).click();
   await page.getByText('Locked since Monday 11:59 pm').waitFor();
   await page.getByRole('button', { name: /Save/ }).waitFor({ state: 'detached' }); // next week's editor goes once this week loads
   assert.equal(await page.getByRole('button', { name: /Save/ }).count(), 0);
   await shot(page, 'goals-locked');
-  ok('after Monday the week is read-only');
+  // Swaps: only for an injury, asked for first (Clause 12).
+  await page.getByRole('button', { name: 'Injured? Ask to swap' }).click();
+  await page.getByLabel('What\'s the injury?').fill('Tweaked shoulder');
+  await page.getByRole('button', { name: 'Swim', exact: true }).click();
+  await shot(page, 'swap-request');
+  await page.getByRole('button', { name: 'Ask the President or VP' }).click();
+  await page.getByText('Sent. Wait for it to be approved').waitFor();
+  await page.getByText('1 Gym → Swim').waitFor();
+  await page.getByText('Injury: Tweaked shoulder').waitFor();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByText('1 Gym → Swim').waitFor({ state: 'detached' });
+  ok('after Monday the week is read-only; a swap is asked for, for an injury');
 
   await page.getByRole('link', { name: 'Log' }).click();
   await page.getByRole('heading', { name: 'Log activity' }).waitFor();
@@ -250,7 +263,7 @@ try {
   await page.getByRole('button', { name: /Stamp it/ }).click();
   await page.getByText('Enter how long it took.').waitFor();
   await page.getByLabel('Minutes').fill('52');
-  await page.getByText('Over the 25 minute minimum for Physical').waitFor();
+  await page.getByText('Over the 20 minute minimum for Physical').waitFor();
   await page.getByRole('button', { name: /Stamp it/ }).click();
   await page.getByText('Add a proof photo first.').waitFor();
   await page.setInputFiles('input[aria-label="Take a proof photo"]', photoPath);
@@ -302,21 +315,23 @@ try {
   assert.equal(stored.subarray(0, 2).toString('hex'), 'ffd8');
   ok(`log + stamp: 1080x1440 image, server time, tally 3/7, stored photo ${Math.round(stored.length / 1024)} KB`);
 
-  // A short second gym session the same day gets both flags.
+  // A second gym session the same day does not count (Clause 15(a)): it is kept as an extra.
   await page.getByRole('button', { name: 'Log another' }).click();
+  await page.getByText('You\'ve already done a Gym today').waitFor();
   await page.getByLabel('Hours').fill('0');
   await page.getByLabel('Minutes').fill('20');
-  await page.getByText('Not over the 25 minute minimum').waitFor();
+  await page.getByText('Not over the 20 minute minimum').waitFor();
   await page.setInputFiles('input[aria-label="Take a proof photo"]', photoPath);
   await page.getByText('Photo added').waitFor();
+  await shot(page, 'log-second-same-day');
   await page.getByRole('button', { name: /Stamp it/ }).click();
-  await page.getByText('is not over the 25 minute minimum').waitFor();
-  await page.getByText('Second Gym logged today').waitFor();
-  await shot(page, 'stamp-flagged');
+  await page.getByText('Your second Gym today, so it is kept as an extra').waitFor();
+  await page.getByText('3 / 7').first().waitFor();
+  await shot(page, 'stamp-second-same-day');
   await page.getByRole('button', { name: /Undo this entry/ }).click();
   await page.getByRole('heading', { name: 'Log activity' }).waitFor();
   await page.getByText('3 / 7').waitFor();
-  ok('a short repeat is flagged, and undo removes it');
+  ok('a second gym the same day is only an extra, and undo removes it');
 
   // Hours and minutes: 1:30 is stored as 90 minutes and shown as "1 h 30 min".
   await page.getByRole('button', { name: /^Run/ }).click();
@@ -446,15 +461,16 @@ try {
   // ---- the Kitty
   await page.getByRole('link', { name: 'Kitty' }).click();
   await page.getByRole('heading', { name: 'The Kitty' }).waitFor();
-  await page.getByText('$5 × 14 eligible members = $70').waitFor();
+  await page.getByText('Missed goals: $50, however many were missed.', { exact: false }).waitFor();
   await page.getByText('Finished weeks to decide').waitFor();
   assert.equal(await page.locator('.kitty-num').first().innerText(), '$155');
   assert.equal(await page.locator('.kitty-num').nth(1).innerText(), '$70');
   await shot(page, 'kitty');
   await page.locator('.card.owed', { hasText: 'Rad' }).getByRole('button', { name: 'Mark paid' }).click();
   await page.waitForFunction(() => document.querySelector('.kitty-num').textContent === '$225');
-  await page.locator('.card', { hasText: 'Dakey' }).getByRole('button', { name: /Issue \$70 forfeit/ }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.kitty-num')[1].textContent === '$70');
+  await page.locator('.card', { hasText: 'Dakey' }).getByText('Missed goals $50').waitFor();
+  await page.locator('.card', { hasText: 'Dakey' }).getByRole('button', { name: /Issue \$50 forfeit/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.kitty-num')[1].textContent === '$50');
   await page.locator('.card.owed', { hasText: 'Dakey' }).waitFor();
   ok('Kitty: totals, mark paid, issue a forfeit');
 
@@ -561,102 +577,132 @@ try {
   await p2.getByRole('heading', { name: 'Disputes' }).waitFor();
   ok('dispute link on a session opens a draft');
 
-  // ---- leave: 10 days of sick leave from today (Tue 10 Nov). The first 7 stand, the Executive decides the rest.
+  // ---- leave: two weeks of Sick Leave from this week. The first stands, the President or VP decides the second.
   await p2.getByRole('link', { name: 'Goals', exact: true }).click();
   await p2.getByRole('link', { name: 'Sick, injured or away? Take leave' }).click();
   await p2.getByRole('heading', { name: 'Leave' }).waitFor();
-  assert.equal(await p2.getByLabel('First day').inputValue(), '2026-11-10');
-  // Annual leave cannot start today.
-  await p2.getByRole('button', { name: 'Annual', exact: true }).click();
-  await p2.waitForFunction(() => document.getElementById('leave-start').value === '2026-11-11');
-  await p2.getByRole('button', { name: 'Sick or injury', exact: true }).click();
-  await p2.getByLabel('First day').fill('2026-11-10');
-  await p2.getByLabel('Last day').fill('2026-11-19');
+  assert.equal(await p2.getByLabel('Starting').inputValue(), '2026-11-09');
+  await p2.getByText('Your goals could still be done, so Sick Leave covers this whole week.').waitFor();
+  // Annual Leave has to be booked ahead, so it starts next week at the earliest.
+  await p2.getByRole('button', { name: 'Annual Leave', exact: true }).click();
+  await p2.waitForFunction(() => document.getElementById('leave-start').value === '2026-11-16');
+  await p2.getByText('You have 4 weeks of Annual Leave left in 2026').waitFor();
+  await p2.getByRole('button', { name: 'Sick or injured', exact: true }).click();
+  await p2.getByRole('button', { name: 'One more week' }).click();
+  await p2.getByText('add a medical certificate, or the President or VP approves them', { exact: false }).waitFor();
   await p2.getByLabel('Note (optional)').fill('Rolled ankle');
-  await p2.getByText('10 days of leave. What it means for each week:').waitFor();
-  await p2.getByText('Week of Mon 9 Nov: 6 days. A leave week: no goals needed and no forfeit.').waitFor();
-  await p2.getByText('Week of Mon 16 Nov: 1 day. Still a normal week (leave needs to cover 4 days).').waitFor();
   await shot(p2, 'leave-form');
-  await p2.getByRole('button', { name: 'Take leave', exact: true }).click();
-  await p2.getByText('The first 7 days are approved and the Executive has been asked about the rest.').waitFor();
-  await p2.getByText('You are on leave this week.').waitFor();
-  await p2.getByText('First 7 days approved (to 16 Nov). The rest is waiting on the Executive. · Rolled ankle').waitFor();
-  assert.equal(await p2.getByText('You are on leave next week.').count(), 0);
+  await p2.getByRole('button', { name: 'Take Sick Leave', exact: true }).click();
+  await p2.getByText('Sick Leave recorded. The President or VP has been asked about the extra weeks.').waitFor();
+  await p2.getByText('This week: You are on Sick Leave.', { exact: false }).waitFor();
+  await p2.getByText('Approved to 15 Nov. The rest is waiting on the President or VP. · Rolled ankle').waitFor();
+  assert.equal(await p2.getByText('Next week: you are on').count(), 0);
   await shot(p2, 'leave-taken');
   await p2.getByRole('link', { name: 'Group', exact: true }).click();
-  await p2.locator('a.member', { hasText: 'Newbie' }).getByText('On leave').waitFor();
-  ok('leave: sick leave over a week is approved for 7 days and waits on the Executive');
+  await p2.locator('a.member', { hasText: 'Newbie' }).getByText('Sick Leave').waitFor();
+  ok('leave: two weeks of Sick Leave, the first approved, the second waiting on the Executive');
 
-  // Khov (admin) approves the extra days, which makes next week a leave week too.
+  // Khov (admin) approves the second week, which makes next week a leave week too.
   await page.goto(`${APP}/#/more`);
   await page.reload();
-  await page.getByText('Leave waiting for the Executive').waitFor();
-  await page.getByText('Newbie: sick or injury leave').waitFor();
+  await page.getByText('Sick Leave waiting for you').waitFor();
+  await page.getByText('Newbie: Sick Leave, 2 weeks').waitFor();
   await shot(page, 'leave-approval');
   await page.getByRole('button', { name: 'Approve the rest' }).click();
-  await page.getByText('Leave waiting for the Executive').waitFor({ state: 'detached' });
-  await page.locator('.card', { hasText: 'Newbie · Sick or injury leave' }).getByText('Approved · Rolled ankle').waitFor();
+  await page.getByText('Sick Leave waiting for you').waitFor({ state: 'detached' });
+  await page.locator('.card', { hasText: 'Newbie · Sick Leave' }).getByText('Approved · Rolled ankle').waitFor();
   await p2.goto(`${APP}/#/leave`);
   await p2.reload();
-  await p2.getByText('You are on leave next week.').waitFor();
+  await p2.getByText('Next week: you are on Sick Leave.').waitFor();
   await p2.getByText('Approved · Rolled ankle').waitFor();
-  // Ending the leave today puts next week back to normal.
-  await p2.getByRole('button', { name: 'End leave today' }).click();
-  await p2.getByText('You are on leave next week.').waitFor({ state: 'detached' });
-  ok('leave: the Executive approves the rest; leave can be ended early');
+  // Ending it after this week puts next week back to normal.
+  await p2.getByRole('button', { name: 'End after this week' }).click();
+  await p2.getByText('Next week: you are on Sick Leave.').waitFor({ state: 'detached' });
+  ok('leave: the Executive approves the rest; leave can be ended after this week');
 
-  // ---- disputes: Newbie drafts, asks the Ombudsman, lodges ($15), and the Executive upholds it (fee waived)
+  // ---- disputes: Newbie drafts, asks the Ombudsman, lodges ($10), pays; the Ombudsman reports; the Executive upholds it
   await page.goto(`${APP}/#/more`);
   await page.getByRole('button', { name: /khov@example\.com/ }).click();
-  await page.getByLabel('Ombudsman (advises on and looks into disputes)').check();
+  await page.getByLabel('Ombudsman (reviews and mediates disputes, sends check-ins)').check();
   await page.getByRole('button', { name: 'Save Khov' }).click();
   await page.getByRole('button', { name: /Ombudsman[\s\S]*khov@example\.com/ }).waitFor();
   await p2.goto(`${APP}/#/disputes`);
   await p2.reload();
   await p2.getByRole('heading', { name: 'Disputes' }).waitFor();
   await p2.getByRole('button', { name: 'Dispute something else' }).click();
-  await p2.getByRole('heading', { name: 'Draft' }).waitFor();
+  await p2.getByRole('heading', { name: 'Draft', exact: true }).waitFor();
   assert.equal(await p2.getByLabel('I\'m directly affected').isChecked(), true);
+  await p2.getByLabel('When did the decision or event happen?').fill('2026-11-10');
   await p2.getByLabel('2. Grounds of dispute').fill('The forfeit for the group dinner should be shared, not mine alone.');
   await shot(p2, 'dispute-draft');
   await p2.getByRole('button', { name: 'Ask the Ombudsman first (no fee)' }).click();
-  await p2.getByRole('heading', { name: 'With the Ombudsman' }).waitFor();
+  await p2.getByRole('heading', { name: 'Draft, with the Ombudsman for advice' }).waitFor();
   await page.goto(`${APP}/#/disputes`);
   await page.reload();
   await page.getByText('Give advice').click();
   await page.getByLabel('Your advice (only the member who asked sees it)').fill('Worth lodging. Get a seconder from the dinner.');
   await page.getByRole('button', { name: 'Send advice' }).click();
-  await page.getByRole('heading', { name: 'Draft' }).waitFor();
+  await page.getByRole('heading', { name: 'Draft', exact: true }).waitFor();
   await p2.reload();
   await p2.getByText('Worth lodging. Get a seconder from the dinner.').waitFor();
   await shot(p2, 'dispute-advice');
-  await p2.getByRole('button', { name: 'Lodge dispute · $15' }).click();
-  await p2.getByRole('heading', { name: 'Open', exact: true }).waitFor();
-  await p2.getByText('$15 owed').waitFor();
-  await shot(p2, 'dispute-open');
-  ok('disputes: draft, Ombudsman advice, lodged with the $15 fee');
+  await p2.getByRole('button', { name: 'Lodge dispute · $10' }).click();
+  await p2.getByRole('heading', { name: 'Waiting for the fee', exact: true }).waitFor();
+  await p2.getByText('$10 owed').waitFor();
+  await shot(p2, 'dispute-fee');
+  ok('disputes: draft, Ombudsman advice, lodged; it waits for the $10 fee');
 
+  // The Kitty manager marks the fee paid: the dispute goes to the Ombudsman, who reports to the Executive.
+  await page.goto(`${APP}/#/kitty`);
+  await page.reload();
+  await page.locator('.card.owed', { hasText: 'Dispute fee' }).getByRole('button', { name: 'Mark paid' }).click();
+  await page.locator('.card', { hasText: 'Dispute fee' }).getByRole('button', { name: 'Mark unpaid' }).waitFor();
   await page.goto(`${APP}/#/disputes`);
   await page.reload();
-  await page.getByText('Decide', { exact: true }).click();
-  await page.getByLabel('Decision (reason)').fill('Upheld. Split it across the table.');
+  await page.getByText('Review and mediate').click();
+  await page.getByRole('heading', { name: 'With the Ombudsman', exact: true }).waitFor();
+  await page.getByLabel('No agreement: your findings and recommendation for the Executive').fill('Nobody else at the dinner agrees. Recommend upholding: the bill was shared.');
+  await page.getByRole('button', { name: 'Send to the Executive' }).click();
+  await page.getByRole('heading', { name: 'Waiting for a verdict', exact: true }).waitFor();
+  await page.getByText('Waiting for the President or VP\'s verdict').waitFor();
+  await shot(page, 'dispute-verdict');
+  await page.getByLabel('Verdict (reason)').fill('Upheld. Split it across the table.');
   await page.getByRole('button', { name: 'Uphold' }).click();
-  await page.getByRole('heading', { name: 'Upheld' }).waitFor();
-  await page.getByText('$15 waived').waitFor();
+  await page.getByRole('heading', { name: 'Upheld', exact: true }).waitFor();
+  await page.getByText('$10 refunded by the Treasurer').waitFor();
   await shot(page, 'dispute-upheld');
   await page.goto(`${APP}/#/kitty`);
   await page.reload();
-  await page.locator('.card', { hasText: 'Newbie' }).getByText('Waived after a dispute').waitFor();
-  ok('disputes: the Executive upholds it and the fee is waived');
+  await page.locator('.card', { hasText: 'Newbie' }).getByText('The dispute succeeded: the Treasurer refunds this fee').waitFor();
+  ok('disputes: fee paid, Ombudsman reports, the Executive upholds it and the fee is refunded');
 
-  // ---- next Monday: last week's goals have carried over
+  // ---- next Monday: the last Full Week (2 Nov) is repeated, since this week was not finished
   await fake.setNow('2026-11-15T23:00:00Z'); // Mon 16 Nov 10 am in Melbourne
   await page.goto(`${APP}/#/goals`);
   await page.reload();
-  await page.getByText('Carried over from last week.', { exact: false }).first().waitFor();
-  assert.equal(await page.locator('.goal-edit').count(), 3);
+  await page.getByText('Repeated from your last Full Week.', { exact: false }).first().waitFor();
+  assert.equal(await page.locator('.goal-edit').count(), 1);
   await shot(page, 'goals-carried');
-  ok('goals carry over to the next week');
+  ok('goals carry over from the last Full Week');
+
+  // ---- missed Monday: Newbie set nothing for this week, and the deadline has passed
+  await fake.setNow('2026-11-16T22:00:00Z'); // Tue 17 Nov 9 am
+  await fake.db.exec(`update public.leave_requests set end_date = '2026-11-15', approved_until = '2026-11-15'
+    where user_id = (select id from public.profiles where nickname = 'Newbie')`);
+  await p2.goto(`${APP}/#/goals`);
+  await p2.reload();
+  await p2.getByText('You missed Monday\'s deadline').waitFor();
+  await p2.getByText('Declaring now costs a $10 late fee.', { exact: false }).waitFor();
+  await p2.getByRole('button', { name: 'Take this week as Unpaid Leave ($30)' }).waitFor();
+  await shot(p2, 'missed-monday');
+  await p2.getByRole('button', { name: 'Gym', exact: true }).click();
+  for (let i = 0; i < 2; i += 1) await p2.getByRole('button', { name: 'One more Gym' }).click();
+  await p2.getByRole('button', { name: 'Declare 3 goals ($10 late fee)' }).click();
+  await p2.getByText('You missed Monday\'s deadline').waitFor({ state: 'detached' });
+  await p2.goto(`${APP}/#/kitty`);
+  await p2.reload();
+  await p2.locator('.card.owed', { hasText: 'Late declaration, week of 16 Nov' }).waitFor();
+  ok('missed Monday: declare late for the $10 fee (or take Unpaid Leave)');
 
   assert.deepEqual(problems, []);
   console.log('\nAll app checks passed.');
