@@ -6,15 +6,25 @@ import { ErrorNote, Head, Icon, Loading, ProofThumb, go, useLoad } from '../ui.j
 
 const STATUS = {
   draft: 'Draft',
-  advice: 'With the Ombudsman',
+  advice: 'Draft, with the Ombudsman for advice',
   seconding: 'Waiting for a seconder',
-  open: 'Open',
+  fee: 'Waiting for the fee',
+  open: 'With the Ombudsman',
+  mediation: 'With the Ombudsman',
+  agreed: 'Agreed, being recorded',
+  decision: 'Waiting for a verdict',
   upheld: 'Upheld',
   dismissed: 'Dismissed',
+  resolved: 'Resolved by agreement',
   withdrawn: 'Withdrawn',
 };
+const CLOSED = ['upheld', 'dismissed', 'resolved', 'withdrawn'];
+const LIVE = ['seconding', 'fee', 'open', 'mediation', 'agreed', 'decision'];
 
 const KIND = { forfeit: 'A forfeit or fee', log: 'A session', goals: 'Goals', other: 'Something else' };
+
+// The deadline is midnight at the start of Monday; say it as "Sun 20 Dec, 11:59 pm".
+const lodgeBy = (iso, tz) => fmtDayTime(new Date(new Date(iso).getTime() - 60000).toISOString(), tz);
 
 function StatusBadge({ status }) {
   return <span className={`status ${status}`}>{STATUS[status]}</span>;
@@ -44,8 +54,8 @@ export function Disputes({ state }) {
   const tz = state.me.timezone;
   const needs = list.filter((d) => d.needs_me);
   const drafts = list.filter((d) => !d.needs_me && d.is_mine && (d.status === 'draft' || d.status === 'advice'));
-  const open = list.filter((d) => !d.needs_me && (d.status === 'seconding' || d.status === 'open'));
-  const closed = list.filter((d) => !d.needs_me && ['upheld', 'dismissed', 'withdrawn'].includes(d.status));
+  const open = list.filter((d) => !d.needs_me && LIVE.includes(d.status));
+  const closed = list.filter((d) => !d.needs_me && CLOSED.includes(d.status));
 
   async function startOther() {
     setError('');
@@ -75,8 +85,9 @@ export function Disputes({ state }) {
       {load.data ? (
         <>
           <div className="card stack small soft">
-            <div>Lodge within {load.data.days} days of the forfeit, session or goals you are disputing. Lodging costs {money(load.data.fee)}, which is waived if the dispute is upheld.</div>
-            <div>You can send a draft to the Ombudsman for advice first, at no cost. Once lodged, the Ombudsman looks into it and the Executive decides.</div>
+            <div>Lodge by the end of the Sunday of the week after what you're disputing.</div>
+            <div>A dispute about your own forfeit, goals, proof, leave or conduct, or one asking to cancel or reduce a forfeit, costs {money(load.data.fee)}. It goes ahead once the fee is paid, and the fee is refunded if it succeeds. Saying someone else didn't follow the rules is free.</div>
+            <div>The Ombudsman reviews it and tries to get everyone to agree. If that fails, the President or VP decides. With no verdict in 24 hours it passes to the Attorney General, then the Treasurer, then a weighted vote.</div>
             <div>To dispute a forfeit, a session or someone's goals, tap Dispute next to it in the Kitty or on that member's record.</div>
           </div>
           {section('Needs you', needs)}
@@ -118,16 +129,23 @@ function Draft({ d, state, onSaved }) {
   const [grounds, setGrounds] = useState(d.grounds);
   const [evidence, setEvidence] = useState(d.evidence);
   const [paths, setPaths] = useState(d.evidence_paths || []);
+  const [feeType, setFeeType] = useState(d.fee_type);
+  const [refDate, setRefDate] = useState(d.ref_date || '');
+  const [aboutOmb, setAboutOmb] = useState(Boolean(d.about_ombudsman));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const fileRef = useRef(null);
   const fee = money(d.fee);
+  const needsFee = d.kind === 'forfeit' || (d.kind === 'other' && feeType === 'own');
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: state.me.timezone }).format(new Date(state.now));
 
   const payload = () => ({
     p_id: d.id, p_kind: d.kind, p_ref: null, p_standing: standing,
     p_seconder: standing === 'seconded' && seconder ? seconder : null,
     p_grounds: grounds, p_evidence: evidence, p_evidence_paths: paths,
+    p_fee_type: d.kind === 'other' ? feeType : null, p_ref_date: d.kind === 'other' && refDate ? refDate : null,
+    p_about_ombudsman: d.kind === 'other' ? aboutOmb : null,
   });
 
   async function run(label, fn) {
@@ -149,9 +167,12 @@ function Draft({ d, state, onSaved }) {
     onSaved(await rpc('ask_ombudsman', { p_id: d.id }));
   });
   const lodge = () => {
+    const feeText = needsFee
+      ? `A ${fee} fee goes in the Kitty. The dispute goes ahead once it is paid, and it is refunded if the dispute succeeds.`
+      : 'There is no fee.';
     const text = standing === 'seconded'
-      ? `Lodge this dispute? It goes to ${d.seconders.find((s) => s.id === seconder)?.nickname || 'your seconder'} to second first. The ${fee} fee is added once it is seconded, and waived if the dispute is upheld.`
-      : `Lodge this dispute? A ${fee} fee is added to the Kitty now. It is waived if the dispute is upheld, and not refunded if it is dismissed or withdrawn.`;
+      ? `Lodge this dispute? It goes to ${d.seconders.find((s) => s.id === seconder)?.nickname || 'your seconder'} to second first. ${feeText}`
+      : `Lodge this dispute? ${feeText}`;
     if (!window.confirm(text)) return;
     run('Lodging…', async () => {
       await rpc('save_dispute', payload());
@@ -184,6 +205,21 @@ function Draft({ d, state, onSaved }) {
         </div>
       ) : null}
 
+      {d.kind === 'other' ? (
+        <>
+          <div className="field">
+            <label className="label" htmlFor="ref-date">When did the decision or event happen?</label>
+            <input id="ref-date" className="input" type="date" max={today} value={refDate} onChange={(e) => setRefDate(e.target.value)} />
+          </div>
+          <fieldset className="stack plain">
+            <legend className="label">What kind of dispute is it?</legend>
+            <label className="check"><input type="radio" name="feetype" checked={feeType === 'own'} onChange={() => setFeeType('own')} />About my own forfeit, goals, proof, leave or conduct, or asking to cancel or reduce a forfeit ({fee})</label>
+            <label className="check"><input type="radio" name="feetype" checked={feeType === 'other'} onChange={() => setFeeType('other')} />Someone else didn't follow the rules (free)</label>
+            <label className="check"><input type="checkbox" checked={aboutOmb} onChange={(e) => setAboutOmb(e.target.checked)} />It's about an Ombudsman check-in, notice or strike (the Attorney General reviews it)</label>
+          </fieldset>
+        </>
+      ) : null}
+
       <fieldset className="stack plain">
         <legend className="label">1. Your standing</legend>
         {canAffected ? (
@@ -201,7 +237,7 @@ function Draft({ d, state, onSaved }) {
           </div>
         ) : null}
         {state.me.is_attorney ? (
-          <label className="check"><input type="radio" name="standing" checked={standing === 'attorney'} onChange={() => setStanding('attorney')} />Attorney-General: no seconder needed</label>
+          <label className="check"><input type="radio" name="standing" checked={standing === 'attorney'} onChange={() => setStanding('attorney')} />Attorney General: no seconder needed</label>
         ) : null}
       </fieldset>
 
@@ -232,15 +268,16 @@ function Draft({ d, state, onSaved }) {
 
       <div className={`small ${d.past_deadline ? 'warn' : 'soft'}`}>
         {d.deadline
-          ? (d.past_deadline ? `The ${state.settings.dispute_days}-day window to lodge closed ${fmtDayTime(d.deadline, state.me.timezone)}.` : `Lodge by ${fmtDayTime(d.deadline, state.me.timezone)}.`)
-          : `Lodge within ${state.settings.dispute_days} days of what you are disputing.`}
+          ? (d.past_deadline ? `The time to lodge this closed ${lodgeBy(d.deadline, state.me.timezone)}.` : `Lodge by ${lodgeBy(d.deadline, state.me.timezone)}.`)
+          : 'Lodge by the end of the Sunday of the week after it happened.'}
+        {needsFee ? ` Costs ${fee}, refunded if it succeeds.` : ' No fee.'}
       </div>
 
       <ErrorNote>{error}</ErrorNote>
       {saved ? <div className="notice good" role="status">Draft saved. Only you can see it.</div> : null}
       <div className="stack">
         {d.can_ask ? <button type="button" className="btn" disabled={Boolean(busy)} onClick={ask}>Ask the Ombudsman first (no fee)</button> : null}
-        <button type="button" className="btn primary" disabled={Boolean(busy) || d.past_deadline} onClick={lodge}>{busy || `Lodge dispute · ${fee}`}</button>
+        <button type="button" className="btn primary" disabled={Boolean(busy) || d.past_deadline} onClick={lodge}>{busy || (needsFee ? `Lodge dispute · ${fee}` : 'Lodge dispute (no fee)')}</button>
         <button type="button" className="btn" disabled={Boolean(busy)} onClick={save}>Save draft</button>
         <button type="button" className="link-btn center" disabled={Boolean(busy)} onClick={remove}>Delete draft</button>
       </div>
@@ -248,7 +285,7 @@ function Draft({ d, state, onSaved }) {
   );
 }
 
-function NoteAction({ label, initial = '', placeholder, buttons }) {
+function NoteAction({ label, initial = '', placeholder, buttons, children }) {
   const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -257,6 +294,7 @@ function NoteAction({ label, initial = '', placeholder, buttons }) {
     <div className="card stack">
       <label className="label" htmlFor={id}>{label}</label>
       <textarea id={id} className="textarea" maxLength={2000} placeholder={placeholder} value={text} onChange={(e) => setText(e.target.value)} />
+      {children}
       <ErrorNote>{error}</ErrorNote>
       <div className="actions">
         {buttons.map(([name, fn, confirmText, cls]) => (
@@ -272,10 +310,20 @@ function NoteAction({ label, initial = '', placeholder, buttons }) {
   );
 }
 
+function stageText(d, tz) {
+  const until = d.stage_until ? fmtDayTime(d.stage_until, tz) : '';
+  if (d.stage === 'exec') return `Waiting for the President or VP's verdict, until ${until}.`;
+  if (d.stage === 'ag') return `No verdict from the President or VP in 24 hours, so it is the Attorney General's turn, until ${until}.`;
+  if (d.stage === 'treasurer') return `It is now the Treasurer's turn to give the verdict, until ${until}.`;
+  return 'No officer gave a verdict in time, so it goes to a weighted vote (Clause 6). The Attorney General runs it and records the result here.';
+}
+
 // ---- #/dispute/<id>
 export function Dispute({ state, id }) {
   const load = useLoad(() => rpc('get_dispute', { p_id: id }), [id]);
   const [error, setError] = useState('');
+  const [amount, setAmount] = useState('');
+  const [refund, setRefund] = useState(false);
   const d = load.data;
   const tz = state.me.timezone;
 
@@ -288,11 +336,18 @@ export function Dispute({ state, id }) {
       setError(e.message);
     }
   }
+  async function dismiss() {
+    const reason = window.prompt('Dismiss this dispute as frivolous or vexatious? The fee is kept. Give a short reason:');
+    if (reason === null) return;
+    act('dismiss_dispute', { p_id: d.id, p_note: reason });
+  }
 
-  let upholdText = 'Uphold this dispute? The fee is waived.';
-  if (d && d.kind === 'forfeit') upholdText += ' The disputed Kitty entry is waived too.';
+  let upholdText = 'Uphold this dispute? The handling fee is refunded.';
+  if (d && d.kind === 'forfeit') upholdText += ' The disputed Kitty entry is waived.';
   if (d && d.kind === 'log') upholdText += ` ${d.subject_name}'s session is removed from the record.`;
-  if (d && d.kind === 'goals') upholdText += ` Then change ${d.subject_name}'s goals from their record.`;
+  if (d && d.kind === 'goals') upholdText += ` Then fix ${d.subject_name}'s goals from their record.`;
+  const dismissText = d && d.kind === 'forfeit' ? 'Dismiss this dispute? The forfeit stands and is due 10 days from now, and the fee is kept.' : 'Dismiss this dispute? The fee is kept.';
+  const howDecided = d ? (d.decided_how === 'frivolous' ? 'Dismissed as frivolous' : d.decided_how === 'vote' ? `Weighted vote: ${d.status}, recorded` : d.status === 'upheld' ? 'Upheld' : 'Dismissed') : '';
 
   return (
     <main className="screen">
@@ -316,11 +371,27 @@ export function Dispute({ state, id }) {
           {d.can_edit ? <Draft key={`${d.id}-${d.status}-${d.advice_at || ''}-${d.seconder_declined}`} d={d} state={state} onSaved={load.setData} /> : (
             <>
               {d.status === 'advice' && d.is_mine ? <div className="notice" role="status">With the Ombudsman for advice. Their advice will show here, then you can lodge it or drop it.</div> : null}
-              {d.status === 'seconding' ? <div className="notice" role="status">Waiting for {d.seconder_name} to second it. The fee is added once it is seconded.</div> : null}
+              {d.status === 'seconding' ? <div className="notice" role="status">Waiting for {d.seconder_name} to second it.</div> : null}
+              {d.status === 'fee' ? (
+                <div className="notice error" role="status">
+                  Waiting for the {money(d.fee)} handling fee. The dispute has no effect until the Treasurer marks it paid{d.is_mine ? '. Pay through Beem as usual.' : '.'}
+                </div>
+              ) : null}
+              {d.status === 'open' || d.status === 'mediation' ? (
+                <div className="notice" role="status">
+                  {d.reviewer_name || 'The Ombudsman'} is reviewing this and will try to get everyone to agree{d.mediation_until ? `, for up to 7 days (until ${fmtDayTime(d.mediation_until, tz)})` : ''}. If that fails, it goes to the Executive.
+                </div>
+              ) : null}
+              {d.status === 'agreed' ? (
+                <div className="notice" role="status">
+                  Agreed. Waiting for the Attorney General to record it{d.needs_confirm && !d.confirmed_at ? ', and for the President or VP to confirm it, since it reduces a forfeit' : ''}.
+                </div>
+              ) : null}
+              {d.status === 'decision' ? <div className="notice" role="status">{stageText(d, tz)}</div> : null}
 
               <div className="card stack">
                 <div className="label">Standing</div>
-                <div className="small">{d.standing === 'affected' ? 'Directly affected' : d.standing === 'attorney' ? 'Lodged by the Attorney-General, no seconder needed' : `Seconded by ${d.seconder_name || 'a member'}${d.seconded_at ? `, ${fmtDayTime(d.seconded_at, tz)}` : ''}`}</div>
+                <div className="small">{d.standing === 'affected' ? 'Directly affected' : d.standing === 'attorney' ? 'Lodged by the Attorney General, no seconder needed' : `Seconded by ${d.seconder_name || 'a member'}${d.seconded_at ? `, ${fmtDayTime(d.seconded_at, tz)}` : ''}`}</div>
                 <div className="label">Grounds</div>
                 <div className="small note-text">{d.grounds}</div>
                 {d.evidence || d.evidence_paths.length ? <div className="label">Evidence</div> : null}
@@ -333,9 +404,24 @@ export function Dispute({ state, id }) {
               ) : null}
 
               <div className="timeline">
-                {d.findings ? <div><div className="label">Ombudsman's findings · {d.findings_name}</div><div className="small note-text">{d.findings}</div></div> : null}
-                {d.decided_at ? <div><div className="label">{d.status === 'upheld' ? 'Upheld' : 'Dismissed'} by {d.decided_name}, {fmtDayTime(d.decided_at, tz)}</div><div className="small note-text">{d.decision}</div></div> : null}
-                {d.fee_status ? <div><div className="label">Fee</div><div className="small">{money(d.fee)} {d.fee_status === 'waived' ? 'waived' : d.fee_status === 'paid' ? 'paid' : 'owed'}</div></div> : null}
+                {d.agreement ? (
+                  <div>
+                    <div className="label">Agreed{d.agreed_name ? `, written down by ${d.agreed_name}` : ''}</div>
+                    <div className="small note-text">{d.agreement}</div>
+                    {d.agreement_amount !== null && d.agreement_amount !== undefined ? <div className="small">The forfeit becomes {money(d.agreement_amount)}{Number(d.agreement_amount) === 0 ? ' (waived)' : ''}.</div> : null}
+                    {d.agreement_refund ? <div className="small">The handling fee is refunded.</div> : null}
+                    {d.recorded_name ? <div className="tiny muted">Recorded by {d.recorded_name}</div> : null}
+                    {d.confirmed_name ? <div className="tiny muted">Confirmed by {d.confirmed_name}</div> : null}
+                  </div>
+                ) : null}
+                {d.findings ? <div><div className="label">Findings and recommendation · {d.findings_name}</div><div className="small note-text">{d.findings}</div></div> : null}
+                {d.decided_at ? <div><div className="label">{howDecided} by {d.decided_name}, {fmtDayTime(d.decided_at, tz)}</div><div className="small note-text">{d.decision}</div></div> : null}
+                {d.fee_status ? (
+                  <div>
+                    <div className="label">Handling fee</div>
+                    <div className="small">{money(d.fee)} {{ owed: 'owed', paid: 'paid', waived: 'waived', refunded: 'refunded by the Treasurer' }[d.fee_status]}</div>
+                  </div>
+                ) : null}
               </div>
 
               <ErrorNote>{error}</ErrorNote>
@@ -346,24 +432,48 @@ export function Dispute({ state, id }) {
               ) : null}
               {d.can_second ? (
                 <div className="actions">
-                  <button type="button" className="btn small-btn" onClick={() => act('second_dispute', { p_id: d.id, p_accept: true }, `Second ${d.lodger_name}'s dispute? It is lodged and the ${money(d.fee)} fee goes to ${d.lodger_name}.`)}>Second this dispute</button>
+                  <button type="button" className="btn small-btn" onClick={() => act('second_dispute', { p_id: d.id, p_accept: true }, `Second ${d.lodger_name}'s dispute?${d.needs_fee ? ` The ${money(d.fee)} fee goes to ${d.lodger_name}.` : ''}`)}>Second this dispute</button>
                   <button type="button" className="btn small-btn" onClick={() => act('second_dispute', { p_id: d.id, p_accept: false }, 'Decline to second it?')}>Decline</button>
                 </div>
               ) : null}
-              {d.can_find ? (
-                <NoteAction label="Your findings and recommendation" initial={d.findings} placeholder="What you found, and what you recommend the Executive decides"
-                  buttons={[['Save findings', (t) => act('add_findings', { p_id: d.id, p_note: t })]]} />
+              {d.can_mediate ? (
+                <>
+                  <NoteAction label="They agreed: write down the resolution" placeholder="What everyone agreed"
+                    buttons={[['Record the agreement', (t) => act('record_agreement', {
+                      p_id: d.id, p_text: t, p_amount: d.kind === 'forfeit' && amount !== '' ? Number(amount) : null, p_refund: refund,
+                    })]]}>
+                    {d.kind === 'forfeit' ? (
+                      <div className="field">
+                        <label className="label" htmlFor="agree-amount">The forfeit becomes ($), blank to leave it at {money(d.disputed_amount)}, 0 to waive it</label>
+                        <input id="agree-amount" className="input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} />
+                      </div>
+                    ) : null}
+                    {d.fee_status ? <label className="check"><input type="checkbox" checked={refund} onChange={(e) => setRefund(e.target.checked)} />Refund the handling fee</label> : null}
+                  </NoteAction>
+                  <NoteAction label="No agreement: your findings and recommendation for the Executive" initial={d.findings} placeholder="What you found, and what you recommend"
+                    buttons={[['Send to the Executive', (t) => act('report_dispute', { p_id: d.id, p_note: t }), 'Send this to the President and VP to decide?']]} />
+                </>
               ) : null}
+              {d.can_record ? <button type="button" className="btn" onClick={() => act('record_dispute_agreement', { p_id: d.id })}>Record this agreement (Attorney General)</button> : null}
+              {d.can_confirm ? <button type="button" className="btn" onClick={() => act('confirm_agreement', { p_id: d.id }, 'Confirm this agreement? It reduces or waives a forfeit.')}>Confirm the agreement</button> : null}
               {d.can_decide ? (
-                <NoteAction label="Decision (reason)" placeholder="Why the Executive decided this way"
+                <NoteAction label="Verdict (reason)" placeholder="Why you decided this way"
                   buttons={[
                     ['Uphold', (t) => act('decide_dispute', { p_id: d.id, p_uphold: true, p_note: t }), upholdText],
-                    ['Dismiss', (t) => act('decide_dispute', { p_id: d.id, p_uphold: false, p_note: t }), 'Dismiss this dispute? The fee stands.', 'danger'],
+                    ['Dismiss', (t) => act('decide_dispute', { p_id: d.id, p_uphold: false, p_note: t }), dismissText, 'danger'],
                   ]} />
               ) : null}
-              {d.status === 'open' && !d.can_decide && state.me.is_admin ? <div className="tiny muted">You are part of this dispute, so another member of the Executive decides it.</div> : null}
+              {d.can_record_vote ? (
+                <NoteAction label="Weighted vote result (points for and against)" placeholder="e.g. Upheld, 12 of 19 points"
+                  buttons={[
+                    ['Record: upheld', (t) => act('record_vote', { p_id: d.id, p_uphold: true, p_note: t }), upholdText],
+                    ['Record: dismissed', (t) => act('record_vote', { p_id: d.id, p_uphold: false, p_note: t }), dismissText, 'danger'],
+                  ]} />
+              ) : null}
+              {d.status === 'decision' && !d.can_decide && state.me.is_admin && d.stage === 'exec' ? <div className="tiny muted">You are part of this dispute, so the other member of the Executive decides it.</div> : null}
+              {d.can_dismiss ? <button type="button" className="link-btn center" onClick={dismiss}>Dismiss as frivolous (fee kept)</button> : null}
               {d.can_withdraw ? (
-                <button type="button" className="link-btn center" onClick={() => act('withdraw_dispute', { p_id: d.id }, d.status === 'open' ? `Withdraw this dispute? The ${money(d.fee)} fee is not refunded.` : 'Withdraw this dispute?')}>Withdraw dispute</button>
+                <button type="button" className="link-btn center" onClick={() => act('withdraw_dispute', { p_id: d.id }, d.status === 'fee' || d.status === 'seconding' ? 'Withdraw this dispute?' : `Withdraw this dispute? A fee that was paid is not refunded.`)}>Withdraw dispute</button>
               ) : null}
               {d.can_delete ? (
                 <button type="button" className="link-btn center" onClick={async () => {

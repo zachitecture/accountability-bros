@@ -11,21 +11,42 @@ The chat stays the home. The app is a link you add to your phone's home screen.
 | Screen | What it does |
 | --- | --- |
 | Log | Pick a goal (or log something extra), enter the time, take a photo, add a private note, get the stamped image, share it |
-| Goals | Last week's goals carry over automatically; change them until Monday 11:59 pm; take leave |
+| Goals | Your last Full Week repeats automatically; change it until Monday 11:59 pm; missed Monday options; ask to swap (injury) or do two in a day; take leave |
 | Group | Everyone's tally and streak, the feed, and season standings; tap a member for their record |
-| Kitty | What is in the Kitty, what is owed, forfeits and fees; disputes (Clause 13) |
-| More | Your name and profile picture; for admins, the member list, the rules, and long sick leave to approve |
+| Kitty | What is in the Kitty, what is owed, forfeits and fees; disputes (Clause 23) |
+| More | Your name and profile picture; approvals and check-ins for the officers; for admins, the member list, the rules and leave |
 
-Leave: annual leave is requested before it starts, sick or injury leave can start today, and neither can be
-backdated. Sick leave over 7 days needs an admin to approve the extra days. A week with at least 4 days of
-leave (adjustable in the rules) carries no forfeit and does not break a streak.
+These follow the Terms of Reference effective Mon 30 Nov 2026.
 
-Disputes: lodge within 7 days for a $15 fee (both adjustable in the rules), waived if upheld. A draft can go to
-the Ombudsman for advice first. Members not directly affected need a seconder, except the Attorney-General.
-The Ombudsman inquires and the Executive decides; nobody decides a dispute they are part of.
+Missed Monday (Clauses 17(b), 20): declare late for $10 within 24 hours, $20 within 72, $50 after that; or repeat
+your last Full Week for nothing; or, within 72 hours, take the week as Unpaid Leave for the late fee + $20. Still
+nothing by the next Monday night means automatic Unpaid Leave until goals are set again. The Ombudsman sees who
+to check in with under More.
+
+Leave (Clause 19), in whole weeks: Annual Leave is booked before it starts, 4 weeks a year, then Unpaid Leave.
+Sick Leave can start this week if the goals left could still be done in the days left; one week needs nothing,
+longer needs a medical certificate or the President or VP, and declined weeks are Unpaid Leave.
+
+Swaps and double-ups (Clauses 12, 15(a)): a goal can only be swapped for an injury, approved before the new
+activity is done. The same activity twice in a day counts once, unless double sessions were declared on Monday
+or approved first; otherwise the second is kept as an extra. General goals (e.g. Cardio) can be met by different
+activities, which each count. The President or VP approves; after 24 hours the Attorney General, then the Treasurer.
+
+Forfeits (Clause 17): $50 for missed goals; late declaration and late proof fees count toward a $50 cap a week;
+reused proof is $50 on top. Weeks before 30 Nov keep the earlier amount ($5 x Eligible Members).
+
+Disputes (Clause 23): lodge by the end of the following Sunday. A dispute about your own matter, or one asking to
+cancel or reduce a forfeit, costs $10 and goes ahead once paid (refunded if it succeeds); reporting someone else
+is free. The Ombudsman mediates (the Attorney General records any agreement, and the Executive confirms one that
+reduces a forfeit); if that fails, the President or VP decides, then after 24 hours each the Attorney General
+and the Treasurer, then a weighted vote. The Executive can dismiss a frivolous dispute. A forfeit under dispute
+is on hold.
+
+Record fixes (Clause 14): an admin can change someone's goals or remove an entry only with a reason, which
+everyone sees on that member's record.
 
 Extras: sessions that are not one of your goals. They never change the weekly tally; physical ones
-count toward the leaderboard. The stamp says EXTRA where the tally goes.
+go on the record and the feed. The stamp says EXTRA where the tally goes.
 
 Ranks: 1 point for every completed week (every goal met), however many goals, counted from Mon 23 Nov 2026.
 Iron, Bronze 2, Silver 4, Gold 7, Platinum 10, Diamond 13, Champion 18. Each rank colours the picture ring,
@@ -41,13 +62,13 @@ Not in yet: the Terms of Reference page, notifications, watch data.
 These live in `supabase/schema.sql`, not in the app, so they cannot be bypassed from a phone.
 
 - Time comes from the server. A member's week and Monday lock follow their own time zone.
-- Goals for a week lock when Monday ends. After that only an admin can change another member's goals.
+- Goals for a week lock when Monday ends. After that they change only by an approved swap, or an admin fixing a fault (with a public reason).
 - Someone who joins after the Monday lock has 24 hours to set goals for that first week. An admin can switch this off in More > Rules.
 - A week under the minimum number of goals needs a written reason.
 - Each log needs a photo in the member's own folder. A photo cannot be reused.
-- A Physical session at or under the minimum minutes is flagged. A second log of the same goal on the same day is flagged. Flags are shown to the group; people decide what to do about them.
-- A log can be undone by its owner for 15 minutes. After that only another admin can remove it.
-- Forfeit = forfeit per member × number of Eligible Members. Kitty managers issue forfeits, excuse weeks and mark payments, but never for their own entries.
+- A Physical session at or under the minimum minutes is flagged for the group. A second session of the same activity on the same day is kept as an extra unless declared or approved.
+- A log can be undone by its owner for 15 minutes. After that only another admin can remove it, with a reason everyone sees.
+- Forfeits are worked out by the database (week_charge). Kitty managers issue them, excuse weeks and mark payments, but never for their own entries.
 - Nobody can read or write a table directly. The app can only call the functions in the schema, and each one checks who is calling.
 
 The numbers (minimum goals, minimum minutes, forfeit per member, days to pay, join code) are settings an

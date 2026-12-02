@@ -55,16 +55,22 @@ every new screen or flow gets a step in `tests/app.test.mjs`.
 
 | Area | Database (`supabase/schema.sql`) | App |
 | --- | --- | --- |
-| Goals, lock, carry-over | `save_goals`, `get_week`, `edit_until`, `roll_goals` | `screens/Goals.jsx` |
-| Logging, extras, stamp | `log_activity`, `log_extra`, `undo_log` | `screens/Log.jsx`, `image.js` (`makeStamp`, `compressPhoto`) |
+| Goals, lock, carry-over (last Full Week) | `save_goals`, `get_week`, `edit_until`, `roll_goals`, `full_week` | `screens/Goals.jsx` |
+| Missed Monday, late fees, check-ins (Clauses 17(b), 20) | `save_goals` (late path), `repeat_full_week`, `activate_unpaid`, `auto_unpaid`, `get_checkins` | `screens/Goals.jsx`, `screens/More.jsx` |
+| Logging, extras, stamp, double-ups (Clause 15(a)) | `log_activity`, `log_extra`, `undo_log` | `screens/Log.jsx`, `image.js` (`makeStamp`, `compressPhoto`) |
+| Swaps and double-up approvals (Clause 12) | `request_swap`, `request_double`, `decide_request`, `can_approve` | `screens/Goals.jsx`, `screens/More.jsx` |
+| Record fixes, shown to everyone (Clause 14) | `note_change`, `record_changes` table | `screens/Member.jsx` |
 | Group, feed, standings | `get_group`, `get_feed`, `react_to_log`, `get_standings` | `screens/Group.jsx`, `screens/Feed.jsx` |
 | Ranks, seasons, badges, stamp style | `rank_state`, `badges_of`, `stamp_style`, `set_style` | `rank.js`, `screens/Rewards.jsx` |
-| Kitty (forfeits, fees) | `get_kitty`, `issue_forfeit`, `set_paid` | `screens/Kitty.jsx` |
-| Disputes (Clause 23) | `save_dispute` ... `decide_dispute` | `screens/Disputes.jsx` |
-| Leave (Clause 19) | `request_leave`, `decide_leave` | `screens/Leave.jsx` |
+| Kitty (forfeits, fees, weekly cap) | `get_kitty`, `week_charge`, `issue_forfeit`, `set_paid` | `screens/Kitty.jsx` |
+| Disputes (Clause 23): fee, mediation, verdict order | `save_dispute`, `lodge_dispute`, `record_agreement`, `report_dispute`, `decide_dispute`, `dispute_stage` | `screens/Disputes.jsx` |
+| Leave in whole weeks (Clause 19) | `request_leave`, `decide_leave`, `sick_check`, `stored_leave_kind`, `leave_kind` | `screens/Leave.jsx` |
 | Members, roles, rules | `update_member`, `update_settings` | `screens/More.jsx` |
 
-Tests: `tests/harness.mjs` (local Postgres), `tests/fake-supabase.mjs` (local stand-in for the Supabase
+The Terms of Reference took effect on Mon 30 Nov 2026 (`settings.terms_start`). Weeks before it keep the earlier
+rules for forfeit amounts, and missed weeks before it never lead to automatic Unpaid Leave.
+
+Tests: `tests/rules.test.mjs` and `tests/terms.test.mjs` (the Terms' rules), `tests/harness.mjs` (local Postgres), `tests/fake-supabase.mjs` (local stand-in for the Supabase
 APIs), `tests/stubs.sql` (the bits of Supabase the schema expects).
 
 ## Limits to keep in mind (Supabase free plan)
