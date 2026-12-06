@@ -1,5 +1,5 @@
 // Photo handling: shrink what the camera gives us, and draw the stamped image.
-import { fmtDuration, fmtStamp } from './format.js';
+import { fmtDayOf, fmtDayTime, fmtDuration, fmtStamp } from './format.js';
 import { TIERS, barOf, drawEmblem } from './rank.js';
 
 // The stamp's colours are the --stamp-* values in styles.css, so the whole
@@ -159,17 +159,27 @@ export async function makeStamp(photoBlob, log, selfieBlob = null, avatarBlob = 
   }
 
   let flagY = 36;
+  const note = { bg: 'rgba(0, 0, 0, 0.55)', fg: '#FFFFFF', font: `700 26px ${BODY}`, alignRight: true };
   if (log.flag_short) {
     pill(ctx, `Under the ${log.min_physical_minutes} min minimum`, W - 36, flagY, { bg: c.FLAG, fg: '#FFFFFF', font: `700 26px ${BODY}`, alignRight: true });
     flagY += 64;
   }
   if (log.flag_same_day) {
-    pill(ctx, 'Second of the same today', W - 36, flagY, { bg: c.FLAG, fg: '#FFFFFF', font: `700 26px ${BODY}`, alignRight: true });
+    // Information, not a fault: it is on the record but does not count (Clause 15(a)).
+    pill(ctx, "Doesn't count: same activity twice in one Day", W - 36, flagY, note);
+    flagY += 64;
+  }
+  // Logged on a later Day than it was done: say when. Late proof (over 24 hours) is flagged (Clause 17(c)).
+  if (log.late_proof) {
+    pill(ctx, `Late proof · logged ${fmtDayOf(log.logged_at, log.timezone)}`, W - 36, flagY, { bg: c.FLAG, fg: '#FFFFFF', font: `700 26px ${BODY}`, alignRight: true });
+  } else if (log.logged_later) {
+    pill(ctx, `Logged ${fmtDayTime(log.logged_at, log.timezone)}`, W - 36, flagY, note);
   }
 
   const tally = `${log.done}/${log.total}`;
   const duration = fmtDuration(log.duration_min);
-  const when = fmtStamp(log.logged_at, log.timezone);
+  // When it was done: the app's clock for today, or the finish time given for an earlier Day.
+  const when = fmtStamp(log.done_at || log.logged_at, log.timezone);
   ctx.textBaseline = 'alphabetic';
 
   // Draw "Activity · duration" with the activity heavier than the duration.

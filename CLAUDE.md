@@ -58,6 +58,7 @@ every new screen or flow gets a step in `tests/app.test.mjs`.
 | Goals, lock, carry-over (last Full Week) | `save_goals`, `get_week`, `edit_until`, `roll_goals`, `full_week` | `screens/Goals.jsx` |
 | Missed Monday, late fees, check-ins (Clauses 17(b), 20) | `save_goals` (late path), `repeat_full_week`, `activate_unpaid`, `auto_unpaid`, `get_checkins` | `screens/Goals.jsx`, `screens/More.jsx` |
 | Logging, extras, stamp, double-ups (Clause 15(a)) | `log_activity`, `log_extra`, `undo_log` | `screens/Log.jsx`, `image.js` (`makeStamp`, `compressPhoto`) |
+| Earlier Days and late proof (Clauses 14, 17(c)) | `log_from`, `log_day`, `log_done_at`, `charge_late_proof`, `clear_late_proof` | `screens/Log.jsx`, `screens/Member.jsx` |
 | Swaps and double-up approvals (Clause 12) | `request_swap`, `request_double`, `decide_request`, `can_approve` | `screens/Goals.jsx`, `screens/More.jsx` |
 | Record fixes, shown to everyone (Clause 14) | `note_change`, `record_changes` table | `screens/Member.jsx` |
 | Group, feed, standings | `get_group`, `get_feed`, `react_to_log`, `get_standings` | `screens/Group.jsx`, `screens/Feed.jsx` |
@@ -69,6 +70,11 @@ every new screen or flow gets a step in `tests/app.test.mjs`.
 
 The Terms of Reference took effect on Mon 30 Nov 2026 (`settings.terms_start`). Weeks before it keep the earlier
 rules for forfeit amounts, and missed weeks before it never lead to automatic Unpaid Leave.
+
+An activity counts for the Day it was done (`logs.local_day`, `logs.done_at`), not the day it was logged
+(`logs.logged_at`). Members can log any Day of this Week up to today, and on a Monday also last Week's Days
+until 11:59 pm; forfeits for a Week wait until then. Entries from before this have no `done_at` and read as
+done when logged.
 
 Tests: `tests/rules.test.mjs` and `tests/terms.test.mjs` (the Terms' rules), `tests/harness.mjs` (local Postgres), `tests/fake-supabase.mjs` (local stand-in for the Supabase
 APIs), `tests/stubs.sql` (the bits of Supabase the schema expects).

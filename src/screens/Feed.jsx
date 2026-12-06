@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { proofUrl, rpc } from '../api.js';
-import { fmtDayTime, fmtDuration } from '../format.js';
+import { fmtDayOf, fmtDayTime, fmtDuration, money } from '../format.js';
 import { Avatar, ErrorNote, Icon, Loading, RankIcon } from '../ui.jsx';
 
 const REACTIONS = [['love', '💙', 'Love'], ['hmm', '🤨', 'Questionable']];
@@ -40,7 +40,9 @@ function Item({ item, state, onReactions }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const r = item.reactions;
-  const label = `${item.nickname}, ${item.activity}, ${fmtDayTime(item.logged_at, state.me.timezone)}`;
+  // The Day it was done (Clause 14), and when it was logged if that was a later Day.
+  const doneAt = item.done_at || item.logged_at;
+  const label = `${item.nickname}, ${item.activity}, ${fmtDayTime(doneAt, state.me.timezone)}`;
 
   async function react(kind) {
     setError('');
@@ -66,7 +68,10 @@ function Item({ item, state, onReactions }) {
               <RankIcon rank={item.rank} />
               {item.is_me ? <span className="badge you">You</span> : null}
             </span>
-            <span className="sub">{fmtDayTime(item.logged_at, state.me.timezone)}</span>
+            <span className="sub">
+              {fmtDayTime(doneAt, state.me.timezone)}
+              {item.logged_later ? <span className="tiny muted"> · logged {fmtDayOf(item.logged_at, state.me.timezone)}</span> : null}
+            </span>
           </span>
         </a>
         {item.extra
@@ -74,10 +79,11 @@ function Item({ item, state, onReactions }) {
           : <span className="amount" aria-label={`${item.done} of ${item.total} this week`}>{item.done} / {item.total}</span>}
       </div>
       <div className="name" style={{ fontSize: 15 }}>{item.activity} · {fmtDuration(item.duration_min)}</div>
-      {item.flag_short || item.flag_same_day ? (
+      {item.flag_short || item.flag_same_day || item.late_proof ? (
         <div className="row wrap" style={{ gap: 6 }}>
           {item.flag_short ? <span className="badge flag">Under {state.settings.min_physical_minutes} min</span> : null}
-          {item.flag_same_day ? <span className="badge flag">Second that day</span> : null}
+          {item.late_proof ? <span className="badge flag wrap">Late proof{item.late_fee > 0 ? `: ${money(item.late_fee)}` : ''} (Clause 17(c))</span> : null}
+          {item.flag_same_day ? <span className="badge quiet wrap">Doesn't count: same activity twice in one Day (Clause 15(a))</span> : null}
         </div>
       ) : null}
       <FeedPhoto path={item.photo_path} label={label} />

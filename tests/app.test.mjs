@@ -317,7 +317,8 @@ try {
 
   // A second gym session the same day does not count (Clause 15(a)): it is kept as an extra.
   await page.getByRole('button', { name: 'Log another' }).click();
-  await page.getByText('You\'ve already done a Gym today').waitFor();
+  await page.getByText('You\'ve already logged a Gym today', { exact: false }).waitFor();
+  await page.getByText('Doesn\'t count: same activity twice in one Day (Clause 15(a)).').waitFor();
   await page.getByLabel('Hours').fill('0');
   await page.getByLabel('Minutes').fill('20');
   await page.getByText('Not over the 20 minute minimum').waitFor();
@@ -325,7 +326,7 @@ try {
   await page.getByText('Photo added').waitFor();
   await shot(page, 'log-second-same-day');
   await page.getByRole('button', { name: /Stamp it/ }).click();
-  await page.getByText('Your second Gym today, so it is kept as an extra').waitFor();
+  await page.getByText('Doesn\'t count: same activity twice in one Day (Clause 15(a)). It\'s on your record as an extra', { exact: false }).waitFor();
   await page.getByText('3 / 7').first().waitFor();
   await shot(page, 'stamp-second-same-day');
   await page.getByRole('button', { name: /Undo this entry/ }).click();
@@ -376,6 +377,55 @@ try {
   await page.getByRole('button', { name: 'Log another' }).click();
   await page.getByText('3 / 7').waitFor();
   ok('extra: logged outside the goals, tally unchanged, stamp says EXTRA');
+
+  // An earlier Day (Clause 14): Monday's run, logged on Tuesday evening. That is more than 24 hours
+  // after finishing, so it is late proof and $10 goes in the Kitty (Clause 17(c)). It still counts.
+  await page.getByRole('button', { name: 'Today', exact: true }).waitFor();
+  assert.equal(await page.locator('.chips[aria-labelledby="day-label"] .chip').count(), 2); // Tue and Mon: nothing later, nothing from last week
+  await page.getByRole('button', { name: 'Yesterday', exact: true }).click();
+  await page.getByRole('button', { name: /Stamp it/ }).click();
+  await page.getByText('Say what time you finished.').waitFor();
+  await page.getByLabel('What time did you finish on Mon 9 Nov?').fill('07:00');
+  // Gym was already logged on Monday, so a second one wouldn't count; the run is different.
+  await page.getByText('You\'ve already logged a Gym on Mon 9 Nov', { exact: false }).waitFor();
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await page.getByText('Late proof: $10 (Clause 17(c)).').waitFor();
+  await page.getByLabel('Minutes').fill('35');
+  await page.setInputFiles('input[aria-label="Choose a proof photo"]', photoPath);
+  await page.getByText('Photo added').waitFor();
+  await shot(page, 'log-earlier-day');
+  await page.getByRole('button', { name: /Stamp it/ }).click();
+  await page.getByRole('heading', { name: 'Your stamp' }).waitFor();
+  await page.getByText('Done Mon 9 Nov, 7:00 am. Logged Tue 10 Nov, 7:30 pm', { exact: false }).waitFor();
+  await page.getByText('Late proof: $10 goes in the Kitty', { exact: false }).waitFor();
+  await page.getByText('4 / 7').first().waitFor();
+  const lateB64 = await page.evaluate(async () => {
+    const buf = await (await fetch(document.querySelector('img.stamp-img').src)).arrayBuffer();
+    let s = ''; new Uint8Array(buf).forEach((b) => { s += String.fromCharCode(b); });
+    return btoa(s);
+  });
+  writeFileSync(join(out, 'stamp-late.jpg'), Buffer.from(lateB64, 'base64'));
+  await shot(page, 'stamp-late');
+  const lateRow = (await fake.db.query(`select l.local_day::text as day, e.amount::int as fee from public.logs l
+    join public.ledger e on e.log_id = l.id where l.user_id = ${lit(khov)} and l.late_proof`)).rows;
+  assert.deepEqual(lateRow, [{ day: '2026-11-09', fee: 10 }]);
+  // The feed and the record show the Day it was done, and when it was logged.
+  await page.goto(`${APP}/#/group`);
+  await page.getByRole('button', { name: 'Feed', exact: true }).click();
+  const lateItem = page.locator('article.feed-item', { hasText: 'Run · 35 min' });
+  await lateItem.getByText('Mon 9 Nov, 7:00 am').waitFor();
+  await lateItem.getByText('· logged Tue 10 Nov').waitFor();
+  await lateItem.getByText('Late proof: $10 (Clause 17(c))').waitFor();
+  await shot(page, 'feed-late');
+  await page.goto(`${APP}/#/member/${khov}`);
+  const lateCard = page.locator('.card', { hasText: 'Run · 35 min' });
+  await lateCard.getByText('· logged Tue 10 Nov').waitFor();
+  await lateCard.getByRole('button', { name: 'Undo' }).click();
+  await lateCard.waitFor({ state: 'detached' });
+  assert.equal((await fake.db.query(`select count(*)::int as n from public.ledger where user_id = ${lit(khov)} and kind = 'late_proof'`)).rows[0].n, 0);
+  await page.goto(`${APP}/#/log`);
+  await page.getByText('3 / 7').waitFor();
+  ok('an earlier Day: picked, finish time asked, late proof $10, shown on the stamp, feed and record; undo takes the fee too');
 
   // ---- the group and a member's record
   await page.getByRole('link', { name: 'Group' }).click();
@@ -684,6 +734,27 @@ try {
   assert.equal(await page.locator('.goal-edit').count(), 1);
   await shot(page, 'goals-carried');
   ok('goals carry over from the last Full Week');
+
+  // On Monday, last week's Days stay open until 11:59 pm (Clause 14): Sunday's run still counts for last week.
+  await page.goto(`${APP}/#/log`);
+  await page.getByText('Last week\'s Days stay open until 11:59 pm tonight', { exact: false }).waitFor();
+  assert.equal(await page.locator('.chips[aria-labelledby="day-label"] .chip').count(), 8); // today, and Mon to Sun of last week
+  await page.getByRole('button', { name: 'Yesterday', exact: true }).click();
+  await page.getByText('Week of Mon 9 Nov').waitFor();
+  await page.getByText('3 / 7').waitFor();
+  await page.getByLabel('What time did you finish on Sun 15 Nov?').fill('18:00');
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await page.getByLabel('Minutes').fill('30');
+  await page.setInputFiles('input[aria-label="Choose a proof photo"]', photoPath);
+  await page.getByText('Photo added').waitFor();
+  assert.equal(await page.getByText('Late proof:', { exact: false }).count(), 0); // 16 hours after finishing: on time
+  await shot(page, 'log-last-week');
+  await page.getByRole('button', { name: /Stamp it/ }).click();
+  await page.getByRole('heading', { name: 'Your stamp' }).waitFor();
+  await page.getByText('Counts for last week, the week of 9 Nov').waitFor();
+  await page.getByText('4 / 7').first().waitFor();
+  await shot(page, 'stamp-last-week');
+  ok('Monday: a Day from last week can still be logged, and counts for last week');
 
   // ---- missed Monday: Newbie set nothing for this week, and the deadline has passed
   await fake.setNow('2026-11-16T22:00:00Z'); // Tue 17 Nov 9 am

@@ -197,6 +197,7 @@ fieldset.plain legend { padding: 0; margin-bottom: 8px; }
 .badge.you { background: var(--you-bg); color: var(--you-ink); }
 .badge.flag { background: var(--warn); color: var(--accent-ink); }
 .badge.quiet { border: 1px solid var(--line-strong); color: var(--text-2); }
+.badge.wrap { white-space: normal; }
 
 /* Log */
 .photo-pick { display: flex; align-items: center; gap: 14px; }

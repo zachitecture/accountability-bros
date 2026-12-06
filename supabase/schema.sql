@@ -141,9 +141,13 @@ alter table public.logs add constraint logs_extra_shape check (
   (extra and goal_id is null and activity is not null and category in ('physical', 'lifestyle', 'recovery'))
   or (not extra and goal_id is not null));
 create index if not exists logs_goal on public.logs (goal_id);
--- Proof posted more than 24 hours after the activity (Clause 17(c)). Set by late logging, which
--- is not built yet; counted toward the weekly cap when a forfeit is worked out.
+-- Proof posted more than 24 hours after the activity (Clause 17(c)). The $10 fee goes in the Kitty
+-- when the entry is made (a ledger entry with this log's id), within the weekly cap.
 alter table public.logs add column if not exists late_proof boolean not null default false;
+-- When the activity was done. An activity counts for the Day it was done, not the day it was
+-- logged (Clause 14): local_day and week_start follow this. Blank on entries made before members
+-- could log an earlier Day; those were done when they were logged, so read it as logged_at.
+alter table public.logs add column if not exists done_at timestamptz;
 
 create table if not exists public.ledger (
   id uuid primary key default gen_random_uuid(),
@@ -170,6 +174,8 @@ alter table public.ledger add constraint ledger_kind_check
   check (kind in ('forfeit', 'fee', 'other', 'late_declaration', 'late_proof', 'reused_proof', 'activation'));
 create unique index if not exists ledger_one_forfeit_per_week
   on public.ledger (user_id, week_start) where kind = 'forfeit';
+-- The entry a late proof fee is for, so undoing or clearing that entry takes the fee with it.
+alter table public.ledger add column if not exists log_id uuid references public.logs (id) on delete set null;
 
 -- Reactions on the activity feed: one per member per activity (a heart, or "hmm").
 create table if not exists public.log_reactions (
@@ -380,6 +386,44 @@ create or replace function public.lock_at(p_week date, p_tz text) returns timest
 language sql stable as $$
   select ((p_week + 1)::timestamp at time zone p_tz)
 $$;
+
+-- The earliest Day a member can log an activity for: Monday of this Week; and on a Monday,
+-- Monday of last Week, since proof for a Week can be posted until End of Day Monday (Clause 14).
+create or replace function public.log_from(p_tz text) returns date
+language sql stable set search_path = public as $$
+  select case when (public.app_now() at time zone p_tz)::date = public.week_of(p_tz)
+              then public.week_of(p_tz) - 7 else public.week_of(p_tz) end
+$$;
+
+-- Check the Day a session is logged for: no later than today and no earlier than log_from.
+-- No Day given means today.
+create or replace function public.log_day(p_tz text, p_day date) returns date
+language plpgsql stable set search_path = public as $$
+declare
+  v_today date := (public.app_now() at time zone p_tz)::date;
+  v_cur date := public.week_of(p_tz);
+begin
+  if p_day is null then return v_today; end if;
+  if p_day > v_today then raise exception 'That Day hasn''t happened yet.'; end if;
+  if p_day >= public.log_from(p_tz) then return p_day; end if;
+  if p_day >= v_cur - 7 then
+    raise exception 'Proof for the week of % closed at 11:59 pm on Monday (Clause 14).', to_char(v_cur - 7, 'FMDD Mon');
+  end if;
+  raise exception 'You can only log a Day from this week.';
+end $$;
+
+-- When the activity was done. Today: the app's clock, as always. An earlier Day: the finish
+-- time the member gives, on that Day in their own time zone.
+create or replace function public.log_done_at(p_tz text, p_day date, p_time time) returns timestamptz
+language plpgsql stable set search_path = public as $$
+declare v_at timestamptz;
+begin
+  if p_day = (public.app_now() at time zone p_tz)::date then return public.app_now(); end if;
+  if p_time is null then raise exception 'Say what time you finished.'; end if;
+  v_at := (p_day + p_time) at time zone p_tz;
+  if v_at > public.app_now() then raise exception 'That time hasn''t happened yet.'; end if;
+  return v_at;
+end $$;
 
 create or replace function public.me() returns public.profiles
 language plpgsql stable security definer set search_path = public as $$
@@ -752,6 +796,17 @@ begin
     'doubles_ok', (select coalesce(jsonb_agg(lower(r.from_activity)), '[]'::jsonb) from public.approval_requests r
                    where r.user_id = t.id and r.kind = 'double' and r.status = 'approved' and r.used_log is null
                      and r.day = (public.app_now() at time zone t.timezone)::date),
+    -- The same for every Day of the week shown, for logging an earlier Day: { "2026-12-05": ["ride"] }.
+    'counted_days', (select coalesce(jsonb_object_agg(x.d, x.a), '{}'::jsonb) from (
+                       select l.local_day::text as d, jsonb_agg(lower(coalesce(case when g.generic then l.activity end, g.activity))) as a
+                       from public.logs l join public.goals g on g.id = l.goal_id
+                       where l.user_id = t.id and not l.extra and l.week_start = v_week group by l.local_day) x),
+    'doubles_days', (select coalesce(jsonb_object_agg(x.d, x.a), '{}'::jsonb) from (
+                       select r.day::text as d, jsonb_agg(lower(r.from_activity)) as a from public.approval_requests r
+                       where r.user_id = t.id and r.kind = 'double' and r.status = 'approved' and r.used_log is null
+                         and r.day between v_week and v_week + 6 group by r.day) x),
+    -- The Days this member can log right now: from log_from to today (Clause 14).
+    'today', (public.app_now() at time zone t.timezone)::date, 'log_from', public.log_from(t.timezone), 'now', public.app_now(),
     'last_full_week', v_full,
     'last_full_goals', case when v_full is null then '[]'::jsonb else
         (select coalesce(jsonb_agg(jsonb_build_object('activity', g.activity, 'category', g.category, 'target', g.target,
@@ -820,7 +875,8 @@ begin
   if jsonb_array_length(p_goals) > 12 then raise exception 'That is too many separate goals (12 at most).'; end if;
   if v_late and jsonb_array_length(p_goals) = 0 then raise exception 'Add at least one goal.'; end if;
 
-  select string_agg(g.activity || ' x' || g.target, ', ' order by g.position, g.created_at) into v_before
+  select string_agg(g.activity || case when g.generic then ' (general)' else '' end || ' x' || g.target, ', '
+                    order by g.position, g.created_at) into v_before
     from public.goals g where g.user_id = t.id and g.week_start = p_week;
 
   for v_item in select * from jsonb_array_elements(p_goals) loop
@@ -882,7 +938,8 @@ begin
   end if;
 
   if v_override then
-    select string_agg(g.activity || ' x' || g.target, ', ' order by g.position, g.created_at) into v_after
+    select string_agg(g.activity || case when g.generic then ' (general)' else '' end || ' x' || g.target, ', '
+                      order by g.position, g.created_at) into v_after
       from public.goals g where g.user_id = t.id and g.week_start = p_week;
     perform public.note_change(t.id, p_week,
       'Goals for the week of ' || to_char(p_week, 'FMDD Mon') || ' changed from ' || coalesce(v_before, 'nothing')
@@ -996,33 +1053,67 @@ begin
     'ranked_up', p_completed and public.rank_index(v_points) > public.rank_index(v_points - 1));
 end $$;
 
--- Record one completed activity. The time is the server's, the week is worked
--- out from that time, and the entry cannot be edited afterwards.
--- For a general goal (e.g. "Cardio") the member says what they actually did.
--- Clause 15(a): only one session of the same activity counts on the same day, unless double
+-- The $10 late proof fee for an entry logged more than 24 hours after the activity (Clause 17(c)).
+-- It goes in the Kitty straight away, like a late declaration fee, and within the weekly cap
+-- together with that fee (Clause 17(e)). Weeks before the Terms took effect have no such fee.
+-- Returns the amount charged (less than $10, or nothing, once the cap is reached).
+create or replace function public.charge_late_proof(p_log public.logs, p_tz text, p_what text) returns numeric
+language plpgsql security definer set search_path = public as $$
+declare s public.settings; v_charged numeric; v_fee numeric;
+begin
+  select * into s from public.settings where id = 1;
+  if p_log.week_start < s.terms_start then return 0; end if;
+  select coalesce(sum(amount), 0) into v_charged from public.ledger
+    where user_id = p_log.user_id and week_start = p_log.week_start and kind in ('late_declaration', 'late_proof')
+      and status not in ('waived', 'refunded');
+  v_fee := least(s.late_proof_fee, greatest(0, s.weekly_cap - v_charged));
+  if v_fee <= 0 then return 0; end if;
+  insert into public.ledger (user_id, kind, week_start, amount, note, status, due_date, created_by, created_at, log_id)
+  values (p_log.user_id, 'late_proof', p_log.week_start, v_fee,
+          left('Late proof: ' || p_what || ' on ' || to_char(p_log.done_at at time zone p_tz, 'Dy FMDD Mon')
+               || ', logged ' || to_char(p_log.logged_at at time zone p_tz, 'Dy FMDD Mon FMHH12:MI am'), 140),
+          'owed', (public.app_now() at time zone p_tz)::date + s.forfeit_due_days, null, public.app_now(), p_log.id);
+  return v_fee;
+end $$;
+
+-- Record one completed activity. It counts for the Day it was done (Clause 14): today by default,
+-- or an earlier Day of this Week, or of last Week until End of Day Monday (see log_day). For an
+-- earlier Day the member gives the time they finished; logged more than 24 hours after that, it
+-- is late proof and the $10 fee goes in the Kitty (Clause 17(c)). The logging time is always the
+-- server's, and the entry cannot be edited afterwards.
+-- For a general goal (e.g. "Cardio") the member says what they actually did, so different
+-- activities each count, even on the same Day.
+-- Clause 15(a): only one session of the same activity counts on the same Day, unless double
 -- sessions were declared on Monday or the Executive approved this one first. Otherwise the
 -- second session is kept as an extra, so it is on the record but not in the tally.
 drop function if exists public.log_activity(uuid, int, text);
 drop function if exists public.log_activity(uuid, int, text, text);
+drop function if exists public.log_activity(uuid, int, text, text, text);
 create or replace function public.log_activity(p_goal_id uuid, p_duration int, p_photo_path text, p_note text default '',
-  p_activity text default null) returns jsonb
+  p_activity text default null, p_day date default null, p_time time default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   m public.profiles := public.me();
   s public.settings; g public.goals; v_log public.logs;
-  v_cur date; v_done int; v_day date; v_short boolean; v_same int; v_req uuid;
+  v_week date; v_done int; v_day date; v_at timestamptz; v_short boolean; v_same int; v_req uuid;
   v_week_done int; v_week_total int; v_was_complete boolean;
   v_did text; v_label text; v_extra boolean := false; v_ok_double boolean := false;
+  v_late boolean; v_fee numeric := 0;
 begin
   perform public.roll_goals();
   select * into s from public.settings where id = 1;
+  v_day := public.log_day(m.timezone, p_day);
+  v_week := date_trunc('week', v_day)::date;
   select * into g from public.goals where id = p_goal_id and user_id = m.id for update;
   if g.id is null then raise exception 'That goal was not found.'; end if;
-  v_cur := public.week_of(m.timezone);
-  if g.week_start <> v_cur then raise exception 'That goal is not from this week.'; end if;
+  if g.week_start <> v_week then
+    if v_week = public.week_of(m.timezone) then raise exception 'That goal is not from this week.'; end if;
+    raise exception 'That goal is not from the week of %.', to_char(v_week, 'FMDD Mon');
+  end if;
   select count(*) into v_done from public.logs where goal_id = g.id;
   if v_done >= g.target then
-    raise exception 'You have already done all % of "%" this week.', g.target, g.activity;
+    raise exception 'You have already done all % of "%" %.', g.target, g.activity,
+      case when v_week = public.week_of(m.timezone) then 'this week' else 'that week' end;
   end if;
   if p_duration is null or p_duration < 1 or p_duration > 1440 then
     raise exception 'Enter how many minutes it took.';
@@ -1042,10 +1133,11 @@ begin
     v_label := g.activity;
   end if;
 
-  v_day := (public.app_now() at time zone m.timezone)::date;
-  v_was_complete := public.week_complete(m.id, v_cur);
+  v_at := public.log_done_at(m.timezone, v_day, p_time);
+  v_late := public.app_now() > v_at + interval '24 hours';
+  v_was_complete := public.week_complete(m.id, v_week);
   v_short := g.category = 'physical' and p_duration <= s.min_physical_minutes;
-  -- Sessions of the same activity that already count today.
+  -- Sessions of the same activity that already count on that Day.
   select count(*) into v_same
     from public.logs l left join public.goals g2 on g2.id = l.goal_id
     where l.user_id = m.id and l.local_day = v_day and not l.extra
@@ -1064,43 +1156,54 @@ begin
   end if;
 
   if v_extra then
-    insert into public.logs (user_id, goal_id, extra, activity, category, week_start, local_day, duration_min, photo_path,
-                             flag_short, flag_same_day, logged_at, note)
-      values (m.id, null, true, v_did, g.category, v_cur, v_day, p_duration, p_photo_path,
-              false, true, public.app_now(), left(btrim(coalesce(p_note, '')), 500))
+    -- Kept on the record, not in the tally, so no late proof fee either.
+    insert into public.logs (user_id, goal_id, extra, activity, category, week_start, local_day, done_at, duration_min, photo_path,
+                             flag_short, flag_same_day, late_proof, logged_at, note)
+      values (m.id, null, true, v_did, g.category, v_week, v_day, v_at, p_duration, p_photo_path,
+              false, true, false, public.app_now(), left(btrim(coalesce(p_note, '')), 500))
       returning * into v_log;
   else
-    insert into public.logs (user_id, goal_id, activity, week_start, local_day, duration_min, photo_path, flag_short, flag_same_day, logged_at, note)
-      values (m.id, g.id, case when g.generic then v_did end, v_cur, v_day, p_duration, p_photo_path, v_short, false,
-              public.app_now(), left(btrim(coalesce(p_note, '')), 500))
+    insert into public.logs (user_id, goal_id, activity, week_start, local_day, done_at, duration_min, photo_path,
+                             flag_short, flag_same_day, late_proof, logged_at, note)
+      values (m.id, g.id, case when g.generic then v_did end, v_week, v_day, v_at, p_duration, p_photo_path, v_short, false,
+              v_late, public.app_now(), left(btrim(coalesce(p_note, '')), 500))
       returning * into v_log;
     if v_req is not null then update public.approval_requests set used_log = v_log.id where id = v_req; end if;
+    if v_late then v_fee := public.charge_late_proof(v_log, m.timezone, v_label); end if;
   end if;
 
-  select coalesce(sum(target), 0) into v_week_total from public.goals where user_id = m.id and week_start = v_cur;
-  select count(*) into v_week_done from public.logs where user_id = m.id and week_start = v_cur and not extra;
+  select coalesce(sum(target), 0) into v_week_total from public.goals where user_id = m.id and week_start = v_week;
+  select count(*) into v_week_done from public.logs where user_id = m.id and week_start = v_week and not extra;
 
   return jsonb_build_object(
-    'id', v_log.id, 'logged_at', v_log.logged_at, 'duration_min', v_log.duration_min,
+    'id', v_log.id, 'logged_at', v_log.logged_at, 'done_at', v_log.done_at, 'local_day', v_log.local_day,
+    'week_start', v_week, 'duration_min', v_log.duration_min,
     'flag_short', v_short and not v_extra, 'flag_same_day', v_extra, 'extra', v_extra, 'double_ok', v_ok_double,
+    'late_proof', v_late and not v_extra, 'late_fee', v_fee,
+    'logged_later', (v_log.logged_at at time zone m.timezone)::date > v_day,
     'avatar_path', m.avatar_path,
     'activity', case when v_extra then v_did else v_label end, 'category', g.category, 'nickname', m.nickname, 'timezone', m.timezone,
     'done', v_week_done, 'total', v_week_total,
     'goal_done', (select count(*) from public.logs where goal_id = g.id), 'goal_target', g.target,
-    'group_name', s.group_name, 'min_physical_minutes', s.min_physical_minutes)
-    || public.log_rank(m.id, public.week_complete(m.id, v_cur) and not v_was_complete);
+    'group_name', s.group_name, 'min_physical_minutes', s.min_physical_minutes,
+    'late_proof_fee', s.late_proof_fee, 'weekly_cap', s.weekly_cap)
+    || public.log_rank(m.id, public.week_complete(m.id, v_week) and not v_was_complete);
 end $$;
 
--- Record an extra session: something done this week that is not one of the member's
--- goals. Same proof rules as any session. It never changes the weekly tally.
-create or replace function public.log_extra(p_activity text, p_category text, p_duration int, p_photo_path text, p_note text default '') returns jsonb
+-- Record an extra session: something done that is not one of the member's goals, on today or an
+-- earlier Day, as for log_activity. Same proof rules as any session. It never changes the weekly
+-- tally, so it never carries a late proof fee.
+drop function if exists public.log_extra(text, text, int, text);
+drop function if exists public.log_extra(text, text, int, text, text);
+create or replace function public.log_extra(p_activity text, p_category text, p_duration int, p_photo_path text, p_note text default '',
+  p_day date default null, p_time time default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   m public.profiles := public.me();
   s public.settings; v_log public.logs;
   v_activity text := btrim(coalesce(p_activity, ''));
   v_category text := coalesce(p_category, 'physical');
-  v_cur date; v_day date; v_week_done int; v_week_total int;
+  v_week date; v_day date; v_at timestamptz; v_week_done int; v_week_total int;
 begin
   perform public.roll_goals();
   select * into s from public.settings where id = 1;
@@ -1117,22 +1220,57 @@ begin
   if exists (select 1 from public.logs where photo_path = p_photo_path) then
     raise exception 'That photo has already been used.';
   end if;
-  v_cur := public.week_of(m.timezone);
-  v_day := (public.app_now() at time zone m.timezone)::date;
-  insert into public.logs (user_id, goal_id, extra, activity, category, week_start, local_day, duration_min, photo_path,
+  v_day := public.log_day(m.timezone, p_day);
+  v_week := date_trunc('week', v_day)::date;
+  v_at := public.log_done_at(m.timezone, v_day, p_time);
+  insert into public.logs (user_id, goal_id, extra, activity, category, week_start, local_day, done_at, duration_min, photo_path,
                            flag_short, flag_same_day, logged_at, note)
-    values (m.id, null, true, v_activity, v_category, v_cur, v_day, p_duration, p_photo_path,
+    values (m.id, null, true, v_activity, v_category, v_week, v_day, v_at, p_duration, p_photo_path,
             false, false, public.app_now(), left(btrim(coalesce(p_note, '')), 500))
     returning * into v_log;
-  select coalesce(sum(target), 0) into v_week_total from public.goals where user_id = m.id and week_start = v_cur;
-  select count(*) into v_week_done from public.logs where user_id = m.id and week_start = v_cur and not extra;
+  select coalesce(sum(target), 0) into v_week_total from public.goals where user_id = m.id and week_start = v_week;
+  select count(*) into v_week_done from public.logs where user_id = m.id and week_start = v_week and not extra;
   return jsonb_build_object(
-    'id', v_log.id, 'logged_at', v_log.logged_at, 'duration_min', v_log.duration_min,
-    'flag_short', false, 'flag_same_day', false, 'extra', true, 'avatar_path', m.avatar_path,
+    'id', v_log.id, 'logged_at', v_log.logged_at, 'done_at', v_log.done_at, 'local_day', v_log.local_day,
+    'week_start', v_week, 'duration_min', v_log.duration_min,
+    'flag_short', false, 'flag_same_day', false, 'extra', true, 'late_proof', false, 'late_fee', 0,
+    'logged_later', (v_log.logged_at at time zone m.timezone)::date > v_day,
+    'avatar_path', m.avatar_path,
     'activity', v_activity, 'category', v_category, 'nickname', m.nickname, 'timezone', m.timezone,
     'done', v_week_done, 'total', v_week_total,
     'group_name', s.group_name, 'min_physical_minutes', s.min_physical_minutes)
     || public.log_rank(m.id, false);
+end $$;
+
+-- The Executive can clear the late proof fee from one entry, for example when a fault in the app
+-- made it late. Never their own. The reason is required and shown on the member's record
+-- (Clause 14); the fee is waived, or refunded if it was already paid.
+create or replace function public.clear_late_proof(p_log_id uuid, p_reason text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  m public.profiles := public.me();
+  l public.logs; t public.profiles; v_reason text := btrim(coalesce(p_reason, '')); v_what text;
+begin
+  if not m.is_admin then raise exception 'Only the Executive can clear a late proof fee.'; end if;
+  select * into l from public.logs where id = p_log_id for update;
+  if l.id is null then raise exception 'That entry was not found.'; end if;
+  if l.user_id = m.id then raise exception 'Another member of the Executive has to clear your own fee.'; end if;
+  if not l.late_proof then raise exception 'That entry is not marked as late proof.'; end if;
+  if length(v_reason) < 5 then
+    raise exception 'Say why the fee is being cleared. Everyone will see it on their record.';
+  end if;
+  select * into t from public.profiles where id = l.user_id;
+  select coalesce(case when g.generic then l.activity end, g.activity, l.activity) into v_what
+    from public.logs x left join public.goals g on g.id = x.goal_id where x.id = l.id;
+  update public.logs set late_proof = false where id = l.id;
+  update public.ledger set status = case when status = 'paid' then 'refunded' else 'waived' end,
+      note = left(note || ' (cleared by the Executive)', 140)
+    where log_id = l.id and kind = 'late_proof' and status in ('owed', 'paid');
+  perform public.note_change(l.user_id, l.week_start,
+    'Late proof fee cleared: ' || coalesce(v_what, 'a session') || ' on '
+      || to_char(coalesce(l.done_at, l.logged_at) at time zone t.timezone, 'Dy FMDD Mon')
+      || ', logged ' || to_char(l.logged_at at time zone t.timezone, 'Dy FMDD Mon FMHH12:MI am'), v_reason, m.id);
+  return jsonb_build_object('ok', true);
 end $$;
 
 -- Profile picture: a photo the member uploaded to their own folder, or null to remove it.
@@ -1199,9 +1337,17 @@ begin
     select coalesce(case when g.generic then l.activity end, g.activity, l.activity) into v_what
       from public.logs x left join public.goals g on g.id = x.goal_id where x.id = l.id;
     perform public.note_change(l.user_id, l.week_start,
-      'Removed ' || coalesce(v_what, 'a session') || case when l.extra then ' (extra)' else '' end || ', ' || l.duration_min || ' min, logged '
-        || to_char(l.logged_at at time zone t.timezone, 'Dy FMDD Mon FMHH12:MI am'), v_reason, m.id);
+      'Removed ' || coalesce(v_what, 'a session') || case when l.extra then ' (extra)' else '' end || ', ' || l.duration_min || ' min, '
+        || case when l.done_at is not null and (l.done_at at time zone t.timezone)::date <> (l.logged_at at time zone t.timezone)::date
+                then 'done ' || to_char(l.done_at at time zone t.timezone, 'Dy FMDD Mon') || ', ' else '' end
+        || 'logged ' || to_char(l.logged_at at time zone t.timezone, 'Dy FMDD Mon FMHH12:MI am'), v_reason, m.id);
   end if;
+  -- A late proof fee goes with the entry: taken off when the member undoes it straight away,
+  -- otherwise waived (or refunded if it was already paid).
+  if l.user_id = m.id then delete from public.ledger where log_id = l.id and status = 'owed'; end if;
+  update public.ledger set status = case when status = 'paid' then 'refunded' else 'waived' end,
+      note = left(note || ' (entry removed)', 140)
+    where log_id = l.id and status in ('owed', 'paid');
   update public.approval_requests set used_log = null where used_log = l.id;
   delete from public.logs where id = l.id;
   return jsonb_build_object('ok', true);
@@ -1252,12 +1398,21 @@ begin
            'category', coalesce(g.category, l.category),
            'extra', l.extra, 'duration_min', l.duration_min,
            'logged_at', l.logged_at, 'photo_path', l.photo_path,
+           -- The Day it was done, which is what it counts for (Clause 14), and whether it was logged on a later day.
+           'done_at', coalesce(l.done_at, l.logged_at), 'local_day', l.local_day,
+           'logged_later', (l.logged_at at time zone (v_base->>'timezone'))::date > l.local_day,
+           'late_proof', l.late_proof,
+           'late_fee', (select sum(e.amount) from public.ledger e where e.log_id = l.id and e.kind = 'late_proof' and e.status in ('owed', 'paid')),
+           'can_clear_fee', m.is_admin and l.user_id <> m.id and l.late_proof,
+           -- The tally as it stood when this entry was logged, as on its stamp.
+           'tally', (select count(*) from public.logs l2 where l2.user_id = l.user_id and l2.week_start = l.week_start
+                       and l2.logged_at <= l.logged_at and not l2.extra),
            'flag_short', l.flag_short, 'flag_same_day', l.flag_same_day,
            'note', case when l.user_id = m.id then l.note else '' end,
            'dispute_until', public.dispute_deadline((l.logged_at at time zone m.timezone)::date, m.timezone),
            'can_undo', (l.user_id = m.id and public.app_now() <= l.logged_at + interval '15 minutes')
                        or (m.is_admin and l.user_id <> m.id))
-           order by l.logged_at), '[]'::jsonb)
+           order by coalesce(l.done_at, l.logged_at), l.logged_at), '[]'::jsonb)
     into v_logs
     from public.logs l left join public.goals g on g.id = l.goal_id
     where l.user_id = v_user and l.week_start = v_week;
@@ -1288,13 +1443,14 @@ language sql stable as $$
   select ((date_trunc('week', p_date)::date + 14)::timestamp at time zone public.safe_tz(p_tz))
 $$;
 
--- What a member owes for a finished week (Clause 17 and Form 4A): the missed-goals forfeit plus
--- any late proof, with the late declaration and late proof fees already charged, all capped at
--- $50 for the week; less what was already charged. Nothing declared at all: the $50 late fee.
+-- What a member owes for a finished week (Clause 17 and Form 4A): the missed-goals forfeit, with
+-- the late declaration and late proof fees already charged, all capped at $50 for the week; less
+-- what was already charged. Nothing declared at all: the $50 late fee. Late proof fees are charged
+-- when the entry is made (charge_late_proof), so they are counted here as already charged.
 create or replace function public.week_charge(p_user uuid, p_week date) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
 declare
-  s public.settings; v_total int; v_complete boolean; v_charged numeric; v_late_proofs int;
+  s public.settings; v_total int; v_complete boolean; v_charged numeric;
   v_base numeric; v_week numeric; v_amount numeric; v_text text;
 begin
   select * into s from public.settings where id = 1;
@@ -1302,7 +1458,6 @@ begin
   v_complete := public.week_complete(p_user, p_week);
   select coalesce(sum(amount), 0) into v_charged from public.ledger
     where user_id = p_user and week_start = p_week and kind in ('late_declaration', 'late_proof') and status not in ('waived', 'refunded');
-  select count(*) into v_late_proofs from public.logs where user_id = p_user and week_start = p_week and late_proof and not extra;
   if p_week < s.terms_start then
     -- A week under the earlier rules: the forfeit was $5 x the Eligible Members that week.
     v_amount := case when v_complete then 0 else s.forfeit_per_member * greatest(public.eligible_count(p_week), 1) end;
@@ -1314,10 +1469,8 @@ begin
     v_base := s.late_fee_after;
     v_text := 'Nothing declared: late declaration fee';
   else
-    v_base := case when v_complete then 0 else s.forfeit_amount end + v_late_proofs * s.late_proof_fee;
-    v_text := concat_ws(' + ',
-      case when not v_complete then 'Missed goals ' || public.money_text(s.forfeit_amount) end,
-      case when v_late_proofs > 0 then v_late_proofs || ' late proof x ' || public.money_text(s.late_proof_fee) end);
+    v_base := case when v_complete then 0 else s.forfeit_amount end;
+    v_text := 'Missed goals ' || public.money_text(s.forfeit_amount);
   end if;
   v_week := least(s.weekly_cap, v_base + v_charged);
   v_amount := greatest(0, v_week - v_charged);
@@ -1359,6 +1512,7 @@ begin
   if m.can_manage_kitty then
     -- Finished weeks (up to four back) where an eligible member owes something and nothing has
     -- been issued yet. Leave weeks (including automatic Unpaid Leave) and excused weeks are skipped.
+    -- A week is finished once proof for it has closed: End of Day the Monday after (Clause 14).
     select coalesce(jsonb_agg(jsonb_build_object(
              'user_id', q.id, 'nickname', q.nickname, 'week_start', q.wk, 'total', q.total, 'done', q.done, 'is_mine', q.id = m.id,
              'amount', (q.c->>'amount')::numeric, 'why', q.c->>'text')
@@ -1373,6 +1527,7 @@ begin
         cross join lateral (select public.week_of(p.timezone) - 7 * i as wk) w
         where p.active and p.eligible
           and p.joined_at < public.lock_at(w.wk, p.timezone)
+          and public.app_now() >= public.lock_at(w.wk + 7, p.timezone)
           and not exists (select 1 from public.ledger e where e.user_id = p.id and e.kind = 'forfeit' and e.week_start = w.wk)
           and not exists (select 1 from public.week_rulings r where r.user_id = p.id and r.week_start = w.wk)
           and not public.on_leave(p.id, w.wk)
@@ -1402,6 +1557,9 @@ begin
   if t.id is null then raise exception 'Member not found.'; end if;
   if p_week is null or extract(isodow from p_week) <> 1 then raise exception 'Weeks start on a Monday.'; end if;
   if p_week >= public.week_of(t.timezone) then raise exception 'That week has not finished yet.'; end if;
+  if public.app_now() < public.lock_at(p_week + 7, t.timezone) then
+    raise exception '% can still post proof for that week until 11:59 pm Monday (Clause 14). Issue it after that.', t.nickname;
+  end if;
   if exists (select 1 from public.ledger where user_id = p_user and kind = 'forfeit' and week_start = p_week) then
     raise exception 'A forfeit for that week already exists.';
   end if;
@@ -1779,8 +1937,14 @@ begin
     select l.logged_at, l.id, jsonb_build_object(
       'id', l.id, 'user_id', l.user_id, 'nickname', p.nickname, 'title', p.title, 'is_me', l.user_id = m.id,
       'avatar_path', p.avatar_path, 'extra', l.extra, 'rank', (public.rank_state(l.user_id)->>'rank')::int,
-      'activity', coalesce(g.activity, l.activity), 'category', coalesce(g.category, l.category), 'duration_min', l.duration_min,
+      'activity', case when g.generic and l.activity is not null and lower(l.activity) <> lower(g.activity)
+                       then l.activity || ' (' || g.activity || ')' else coalesce(g.activity, l.activity) end,
+      'category', coalesce(g.category, l.category), 'duration_min', l.duration_min,
       'logged_at', l.logged_at, 'photo_path', l.photo_path,
+      -- The Day it was done (Clause 14); the feed itself stays in the order things were posted.
+      'done_at', coalesce(l.done_at, l.logged_at), 'local_day', l.local_day,
+      'logged_later', (l.logged_at at time zone p.timezone)::date > l.local_day, 'late_proof', l.late_proof,
+      'late_fee', (select sum(e.amount) from public.ledger e where e.log_id = l.id and e.kind = 'late_proof' and e.status in ('owed', 'paid')),
       'flag_short', l.flag_short, 'flag_same_day', l.flag_same_day,
       'done', (select count(*) from public.logs l2 where l2.user_id = l.user_id and l2.week_start = l.week_start
                  and l2.logged_at <= l.logged_at and not l2.extra),
@@ -2957,14 +3121,16 @@ declare
     'second_dispute', 'decide_dispute', 'withdraw_dispute',
     'repeat_full_week', 'activate_unpaid', 'get_checkins', 'add_certificate',
     'get_requests', 'request_swap', 'request_double', 'cancel_request', 'decide_request',
-    'record_agreement', 'record_dispute_agreement', 'confirm_agreement', 'report_dispute', 'dismiss_dispute', 'record_vote'];
+    'record_agreement', 'record_dispute_agreement', 'confirm_agreement', 'report_dispute', 'dismiss_dispute', 'record_vote',
+    'clear_late_proof'];
   internal text[] := array['app_now', 'safe_tz', 'week_of', 'lock_at', 'me', 'week_complete', 'streak', 'edit_until',
     'leave_days', 'on_leave', 'eligible_count', 'roll_goals', 'dispute_json', 'money_text', 'reactions_json',
     'rank_index', 'bar_unlock', 'frame_unlock', 'rank_points', 'rank_state', 'badges_of', 'stamp_style', 'log_rank',
     'stored_leave_kind', 'undeclared', 'auto_unpaid', 'leave_kind', 'full_week', 'last_full_week', 'late_fee_now',
     'can_approve', 'note_change', 'dispute_deadline', 'week_charge', 'sick_check', 'annual_used', 'leave_json',
     'request_json', 'dispute_party', 'dispute_reviewer', 'dispute_stage', 'can_decide_dispute', 'dispute_returning_officer',
-    'dispute_event_date', 'dispute_needs_fee', 'dispute_start', 'close_dispute', 'finish_agreement'];
+    'dispute_event_date', 'dispute_needs_fee', 'dispute_start', 'close_dispute', 'finish_agreement',
+    'log_from', 'log_day', 'log_done_at', 'charge_late_proof'];
 begin
   for r in
     select p.oid::regprocedure as sig, p.proname

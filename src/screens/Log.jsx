@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { rpc, uploadProof } from '../api.js';
 import { compressPhoto, makeStamp, mirrorPhoto } from '../image.js';
-import { CATEGORY_LABEL, fmtDate, fmtDayTime, fmtDuration } from '../format.js';
+import { CATEGORY_LABEL, addDays, fmtDate, fmtDayTime, fmtDuration, localDate, money, mondayOf, zonedMoment } from '../format.js';
 import { ErrorNote, Head, Icon, Loading, Tick, avatarBlob, useLoad } from '../ui.jsx';
 import { TIERS } from '../rank.js';
 
@@ -23,8 +23,19 @@ function slug(s) {
   return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'activity';
 }
 
+// "Today", "Yesterday", or "Sat 5 Dec".
+function dayName(d, today) {
+  if (d === today) return 'Today';
+  if (d === addDays(today, -1)) return 'Yesterday';
+  return fmtDate(d);
+}
+
 export default function Log({ state }) {
-  const week = useLoad(() => rpc('get_week'), []);
+  // The week shown: this week, or last week when logging one of its Days on a Monday (Clause 14).
+  const [weekOf, setWeekOf] = useState(null);
+  const week = useLoad(() => rpc('get_week', weekOf ? { p_week: weekOf } : {}), [weekOf]);
+  const [day, setDay] = useState(null); // the Day it was done: null means today
+  const [finish, setFinish] = useState(''); // "HH:MM", the time they finished, for an earlier Day
   const [goalId, setGoalId] = useState(null);
   const [hours, setHours] = useState('');
   const [minutes, setMinutes] = useState('');
@@ -39,11 +50,23 @@ export default function Log({ state }) {
   const [error, setError] = useState('');
   const [result, setResult] = useState(null); // { log, blob, url, fileName }
   const fileRef = useRef(null);
+  const libraryRef = useRef(null);
   const selfieRef = useRef(null);
   const minutesRef = useRef(null);
   const shareable = useMemo(canShareFiles, []);
 
-  const goals = week.data?.goals || [];
+  const tz = state.me.timezone;
+  const today = week.data ? week.data.today || localDate(state.now || new Date().toISOString(), tz) : null;
+  const logFrom = week.data?.log_from || today;
+  const chosen = day || today;
+  const earlier = Boolean(today && chosen !== today);
+  // Every Day that can be logged right now, most recent first.
+  const days = [];
+  if (today && logFrom) for (let d = today; d >= logFrom; d = addDays(d, -1)) days.push(d);
+  // While another week loads, show nothing from the old one.
+  const weekReady = Boolean(week.data && chosen && week.data.week_start === mondayOf(chosen));
+  const goals = weekReady ? week.data.goals || [] : [];
+  const thisWeek = !week.data || week.data.week_start === week.data.current_week;
   const done = goals.reduce((n, g) => n + g.done, 0);
   const total = goals.reduce((n, g) => n + g.target, 0);
   const open = goals.filter((g) => g.done < g.target);
@@ -53,12 +76,27 @@ export default function Log({ state }) {
   const entered = hours !== '' || minutes !== '';
   const mins = Number(hours || 0) * 60 + Number(minutes || 0);
   const short = !extraMode && category === 'physical' && entered && mins <= minMinutes;
-  // Clause 15(a): the same activity a second time today only counts if declared or approved first.
+  // Clause 15(a): the same activity a second time on one Day only counts if declared or approved first.
   const doingName = selected ? (selected.generic ? did.trim() : selected.activity) : '';
   const doing = doingName.toLowerCase();
-  const already = (week.data?.counted_today || []).filter((a) => a === doing).length;
-  const secondOk = selected && ((selected.doubles && already === 1) || (week.data?.doubles_ok || []).includes(doing));
+  const already = ((weekReady && week.data.counted_days?.[chosen]) || []).filter((a) => a === doing).length;
+  const secondOk = selected && ((selected.doubles && already === 1) || ((weekReady && week.data.doubles_days?.[chosen]) || []).includes(doing));
   const secondNotCounted = !extraMode && doing && already > 0 && !secondOk;
+  // Clause 17(c): proof more than 24 hours after finishing is late. The app decides when you log;
+  // this is only the warning before you do.
+  // The app's clock, not the phone's: how far apart they were when this week loaded.
+  const skew = useMemo(() => (week.data && week.data.now ? Date.parse(week.data.now) - Date.now() : 0), [week.data]);
+  const late = earlier && !extraMode && !secondNotCounted
+    && (chosen < addDays(today, -1) || (finish !== '' && Date.now() + skew - zonedMoment(chosen, finish, tz).getTime() > 24 * 3600 * 1000));
+
+  function pickDay(d) {
+    setDay(d === today ? null : d);
+    setFinish('');
+    setGoalId(null);
+    setError('');
+    const mon = mondayOf(d);
+    setWeekOf(mon === week.data.current_week ? null : mon);
+  }
 
   useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.url); }, [photo]);
   useEffect(() => () => { if (selfie) URL.revokeObjectURL(selfie.url); }, [selfie]);
@@ -112,6 +150,7 @@ export default function Log({ state }) {
     if (!extraMode && !selected) return;
     if (extraMode && !extraName.trim()) { setError('Say what you did.'); return; }
     if (!extraMode && selected.generic && !did.trim()) { setError(`Say what you did for "${selected.activity}".`); return; }
+    if (earlier && !finish) { setError('Say what time you finished.'); return; }
     if (!Number.isInteger(mins) || mins < 1) { setError('Enter how long it took.'); return; }
     if (mins > 1440) { setError('That is more than a day. Check the hours and minutes.'); return; }
     if (!photo) { setError('Add a proof photo first.'); return; }
@@ -119,9 +158,10 @@ export default function Log({ state }) {
       setBusy('Uploading photo…');
       const path = await uploadProof(state.me.id, photo.blob);
       setBusy('Logging…');
+      const when = { p_day: earlier ? chosen : null, p_time: earlier ? finish : null };
       const log = extraMode
-        ? await rpc('log_extra', { p_activity: extraName.trim(), p_category: extraCat, p_duration: mins, p_photo_path: path, p_note: note })
-        : await rpc('log_activity', { p_goal_id: selected.id, p_duration: mins, p_photo_path: path, p_note: note, p_activity: selected.generic ? did.trim() : null });
+        ? await rpc('log_extra', { p_activity: extraName.trim(), p_category: extraCat, p_duration: mins, p_photo_path: path, p_note: note, ...when })
+        : await rpc('log_activity', { p_goal_id: selected.id, p_duration: mins, p_photo_path: path, p_note: note, p_activity: selected.generic ? did.trim() : null, ...when });
       setBusy('Stamping…');
       const blob = await makeStamp(photo.blob, log, selfie ? selfie.blob : null, await avatarBlob(log.avatar_path));
       const fileName = log.extra
@@ -169,7 +209,9 @@ export default function Log({ state }) {
     setMinutes('');
     setGoalId(null);
     setError('');
-    week.reload();
+    setDay(null);
+    setFinish('');
+    if (weekOf) setWeekOf(null); else week.reload();
   }
 
   async function undo() {
@@ -189,21 +231,30 @@ export default function Log({ state }) {
   if (result) {
     const { log } = result;
     const left = log.total - log.done;
+    const lastWeek = log.week_start && week.data && log.week_start !== week.data.current_week;
     return (
       <main className="screen">
-        <Head eyebrow={log.extra ? 'Extra activity' : left === 0 ? 'Week complete' : `${left} to go this week`} title="Your stamp" side={<div className="big-num">{log.done} / {log.total}</div>} />
+        <Head eyebrow={log.extra ? 'Extra activity' : left === 0 ? 'Week complete' : `${left} to go ${lastWeek ? 'that' : 'this'} week`} title="Your stamp" side={<div className="big-num">{log.done} / {log.total}</div>} />
         <img className="stamp-img" src={result.url} alt={`${log.nickname}, ${log.activity}, ${fmtDuration(log.duration_min)}, ${log.extra ? 'extra' : `${log.done} of ${log.total}`}`} />
         <div className="stack">
           <Tick>Saved to your record</Tick>
-          <Tick>Time set by the app: {fmtDayTime(log.logged_at, log.timezone)}</Tick>
-          {log.extra ? <Tick>An extra, so your weekly tally stays at {log.done} / {log.total}</Tick> : null}
-          {log.week_completed ? <Tick>Every goal done this week: +1 point</Tick> : null}
+          {log.done_at && log.done_at !== log.logged_at
+            ? <Tick>Done {fmtDayTime(log.done_at, log.timezone)}. Logged {fmtDayTime(log.logged_at, log.timezone)}, by the app's clock</Tick>
+            : <Tick>Time set by the app: {fmtDayTime(log.logged_at, log.timezone)}</Tick>}
+          {lastWeek ? <Tick>Counts for last week, the week of {fmtDate(log.week_start, false)}</Tick> : null}
+          {log.late_proof
+            ? <Tick warn>{log.late_fee > 0
+              ? `Late proof: ${money(log.late_fee)} goes in the Kitty, as it was logged more than 24 hours after you finished (Clause 17(c)). It still counts.`
+              : `Late proof, logged more than 24 hours after you finished (Clause 17(c)). It still counts. No fee: you've reached the ${money(log.weekly_cap)} cap for that week.`}</Tick>
+            : null}
+          {log.extra && !log.flag_same_day ? <Tick>An extra, so your weekly tally stays at {log.done} / {log.total}</Tick> : null}
+          {log.week_completed ? <Tick>Every goal done {lastWeek ? 'that' : 'this'} week: +1 point</Tick> : null}
           {log.ranked_up && log.style ? <Tick>You reached {TIERS[log.style.rank].name}! See what it unlocks under More, Rewards.</Tick> : null}
           {log.extra ? null : log.flag_short
             ? <Tick warn>{fmtDuration(log.duration_min)} is not over the {log.min_physical_minutes} minute minimum, so it is flagged for the group</Tick>
             : log.category === 'physical' ? <Tick>{fmtDuration(log.duration_min)}, over the {log.min_physical_minutes} minute minimum</Tick> : null}
-          {log.flag_same_day ? <Tick warn>Your second {log.activity} today, so it is kept as an extra and doesn't count toward your tally (Clause 15(a))</Tick> : null}
-          {log.double_ok ? <Tick>A second {log.activity} today that counts: declared on Monday or approved first</Tick> : null}
+          {log.flag_same_day ? <Tick>Doesn't count: same activity twice in one Day (Clause 15(a)). It's on your record as an extra, and your tally stays at {log.done} / {log.total}.</Tick> : null}
+          {log.double_ok ? <Tick>A second {log.activity} that Day that counts: declared on Monday or approved first</Tick> : null}
         </div>
         <ErrorNote>{error}</ErrorNote>
         <div className="stack push">
@@ -221,14 +272,39 @@ export default function Log({ state }) {
 
   const head = (
     <Head
-      eyebrow={`Week of ${fmtDate(state.week_start)}`}
+      eyebrow={`Week of ${fmtDate(chosen ? mondayOf(chosen) : state.week_start)}`}
       title="Log activity"
       side={total > 0 ? <><div className="big-num">{done} / {total}</div><div className="tiny muted">done so far</div></> : null}
     />
   );
 
   if (week.loading && !week.data) return <main className="screen">{head}<Loading /></main>;
-  if (week.error) return <main className="screen">{head}<ErrorNote onRetry={week.reload}>{week.error}</ErrorNote></main>;
+  if (week.error && !week.data) return <main className="screen">{head}<ErrorNote onRetry={week.reload}>{week.error}</ErrorNote></main>;
+
+  // Which Day it was done (Clause 14). Today unless they pick an earlier one; on a Monday that
+  // includes last week's Days until 11:59 pm.
+  const dayPicker = (
+    <div className="stack">
+      <div className="label" id="day-label">When did you do it?</div>
+      <div className="chips" role="group" aria-labelledby="day-label">
+        {days.map((d) => (
+          <button key={d} type="button" className={`chip${d === chosen ? ' on' : ''}`} aria-pressed={d === chosen} onClick={() => pickDay(d)}>
+            {dayName(d, today)}
+          </button>
+        ))}
+      </div>
+      {logFrom < (week.data.current_week || logFrom)
+        ? <div className="tiny muted">Last week's Days stay open until 11:59 pm tonight, then they lock (Clause 14).</div>
+        : null}
+      {earlier ? (
+        <div className="field">
+          <label className="label" htmlFor="finish">What time did you finish on {fmtDate(chosen)}?</label>
+          <input id="finish" className="input" type="time" value={finish} onChange={(e) => setFinish(e.target.value)} style={{ maxWidth: 180 }} />
+          <div className="tiny muted">Proof posted within 24 hours of finishing is on time. Later still counts, with a {money(state.settings.late_proof_fee)} late proof fee (Clause 17(c)).</div>
+        </div>
+      ) : null}
+    </div>
+  );
 
   const extraButton = (cls = 'btn') => (
     <button type="button" className={cls} onClick={() => setExtraMode(true)}>
@@ -236,14 +312,19 @@ export default function Log({ state }) {
     </button>
   );
 
+  if (!weekReady) return <main className="screen">{head}{dayPicker}<Loading /></main>;
+
   if (goals.length === 0 && !extraMode) {
     return (
       <main className="screen">
         {head}
+        {days.length > 1 ? dayPicker : null}
         <div className="card stack">
-          <div className="name">No goals declared this week</div>
+          <div className="name">{thisWeek ? 'No goals declared this week' : `No goals declared for the week of ${fmtDate(week.data.week_start, false)}`}</div>
           <div className="sub">
-            {week.data.on_leave
+            {!thisWeek
+              ? week.data.on_leave ? 'You were on leave that week, so nothing was required.' : 'There is nothing from that week to log against. You can still log something extra.'
+              : week.data.on_leave
               ? 'You are on leave this week, so nothing is required. No forfeit applies.'
               : state.missed
               ? 'You missed Monday\'s deadline. You can still declare this week for a late fee, repeat your last Full Week for free, or take the week as Unpaid Leave.'
@@ -254,7 +335,7 @@ export default function Log({ state }) {
                 : 'Declare what you are aiming for this week, then come back here to log it.'}
           </div>
         </div>
-        <a className="btn primary" href="#/goals">{state.locked && !state.missed ? 'Set next week\'s goals' : 'Declare this week'}</a>
+        {thisWeek ? <a className="btn primary" href="#/goals">{state.locked && !state.missed ? 'Set next week\'s goals' : 'Declare this week'}</a> : null}
         {extraButton()}
       </main>
     );
@@ -264,11 +345,12 @@ export default function Log({ state }) {
     return (
       <main className="screen">
         {head}
+        {days.length > 1 ? dayPicker : null}
         <div className="card selected row">
           <Icon name="circleCheck" size={40} color="var(--accent)" width={2} />
           <div className="stack" style={{ gap: 3 }}>
             <div className="name">Every goal met</div>
-            <div className="sub">All {total} done for the week of {fmtDate(state.week_start, false)}.</div>
+            <div className="sub">All {total} done for the week of {fmtDate(week.data.week_start, false)}.</div>
           </div>
         </div>
         {extraButton('btn primary')}
@@ -282,6 +364,8 @@ export default function Log({ state }) {
     <main className="screen">
       {head}
 
+      {dayPicker}
+
       <div className="stack">
         <div className="label">Which one did you do?</div>
         {goals.map((g) => {
@@ -291,7 +375,7 @@ export default function Log({ state }) {
             <button key={g.id} type="button" className={`card card-btn${isSel ? ' selected' : ''}`} aria-pressed={Boolean(isSel)} disabled={isDone} onClick={() => { setGoalId(g.id); setExtraMode(false); }}>
               <span className="stack" style={{ gap: 3 }}>
                 <span className="name">{g.activity}</span>
-                <span className="sub">{isDone ? `All ${g.target} done` : `${g.done} of ${g.target} done`}</span>
+                <span className="sub">{isDone ? `All ${g.target} done` : `${g.done} of ${g.target} done`}{g.generic ? ' · general goal' : ''}</span>
               </span>
               <Icon name={isSel || isDone ? 'circleCheck' : 'circle'} size={24} color={isSel ? 'var(--accent)' : 'var(--dim)'} />
             </button>
@@ -322,9 +406,16 @@ export default function Log({ state }) {
       ) : null}
 
       {secondNotCounted ? (
+        <div className="notice" role="status">
+          <strong>Doesn't count: same activity twice in one Day (Clause 15(a)).</strong> You've already logged a {doingName} {earlier ? `on ${fmtDate(chosen)}` : 'today'}. You can still save it: it goes on your record as an extra. A second one only counts if you declared double sessions on Monday, or the President or VP approved it first.
+          {earlier ? null : <div style={{ marginTop: 8 }}><a className="btn small-btn" href="#/goals">Ask first</a></div>}
+          {selected && !selected.generic ? <div className="tiny muted" style={{ marginTop: 8 }}>Did something different, like a ride and then a run? Only a general goal tells them apart. If "{selected.activity}" should be one, ask the Executive to fix it.</div> : null}
+        </div>
+      ) : null}
+
+      {late ? (
         <div className="notice error" role="status">
-          You've already done a {doingName} today. A second one only counts if you declared double sessions on Monday, or the President or VP approved it first. Otherwise it is saved as an extra.
-          <div style={{ marginTop: 8 }}><a className="btn small-btn" href="#/goals">Ask first</a></div>
+          <strong>Late proof: {money(state.settings.late_proof_fee)} (Clause 17(c)).</strong> This is more than 24 hours after you finished. It still counts, and the fee goes in the Kitty when you log it.
         </div>
       ) : null}
 
@@ -378,20 +469,28 @@ export default function Log({ state }) {
       <div className="stack">
         <div className="label">Proof photo</div>
         <input ref={fileRef} className="sr" type="file" accept="image/*" capture="environment" onChange={pickPhoto} aria-label="Take a proof photo" tabIndex={-1} />
+        <input ref={libraryRef} className="sr" type="file" accept="image/*" onChange={pickPhoto} aria-label="Choose a proof photo" tabIndex={-1} />
         {photo ? (
           <div className="card photo-pick" style={{ padding: 12 }}>
             <img className="thumb" src={photo.url} alt="Your proof photo" />
             <div className="stack grow" style={{ gap: 3 }}>
               <span className="name" style={{ fontSize: 15 }}>Photo added</span>
-              <span className="sub">The time on the stamp comes from the app when you log.</span>
+              <span className="sub">{earlier ? 'The stamp shows the Day you did it, and when you logged it.' : 'The time on the stamp comes from the app when you log.'}</span>
             </div>
-            <button type="button" className="btn small-btn" onClick={() => fileRef.current.click()}>Retake</button>
+            <div className="stack" style={{ gap: 6 }}>
+              <button type="button" className="btn small-btn" onClick={() => fileRef.current.click()}>Retake</button>
+              <button type="button" className="btn small-btn" onClick={() => libraryRef.current.click()}>Choose</button>
+            </div>
           </div>
         ) : (
-          <button type="button" className="btn dashed" style={{ minHeight: 72 }} onClick={() => fileRef.current.click()}>
-            <Icon name="camera" size={22} width={1.800} />
-            Take photo
-          </button>
+          <>
+            <button type="button" className="btn dashed" style={{ minHeight: 72 }} onClick={() => fileRef.current.click()}>
+              <Icon name="camera" size={22} width={1.800} />
+              Take photo
+            </button>
+            <button type="button" className="btn" onClick={() => libraryRef.current.click()}>Choose from your photos</button>
+            <div className="tiny muted">{earlier ? 'Use a photo or screenshot from that Day, like Strava or your watch.' : 'A screenshot from Strava or your watch works too.'} Proof must be from the time of the activity (Clause 14).</div>
+          </>
         )}
       </div>
 
