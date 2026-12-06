@@ -44,6 +44,7 @@ async function finishWeek(uid, week) {
     where g.user_id = '${uid}' and g.week_start = '${week}' and i < g.target`);
 }
 const kitty = (uid = rad) => call(uid, 'get_kitty');
+const undoOwn = (uid, logId) => call(uid, 'undo_log', { p_log_id: logId });
 const entry = async (uid, kind, week) => (await kitty()).entries.find((e) => e.user_id === uid && e.kind === kind && (!week || e.week_start === week));
 
 // ---------------------------------------------------------------- members
@@ -132,7 +133,10 @@ await test('missed Monday: Unpaid Leave for the late fee + $20, only within 72 h
 });
 
 await test('forfeits: a flat $50, with late fees counted toward a $50 weekly cap (Clause 17)', async () => {
-  await at('2026-12-07 10:00'); // Mon 7 Dec
+  await at('2026-12-07 10:00'); // Mon 7 Dec: proof for last week can still be posted until 11:59 pm (Clause 14)
+  assert.equal((await kitty()).misses.some((m) => m.week_start === '2026-11-30'), false);
+  await fails(call(rad, 'issue_forfeit', { p_user: joel, p_week: '2026-11-30' }), /until 11:59 pm Monday/);
+  await at('2026-12-08 00:30'); // Tue 8 Dec: now the week has finished
   const k = await kitty();
   // A week before the Terms keeps the earlier rules' amount: $5 x 15 Eligible Members (Clause 32(b)).
   const old = k.misses.find((m) => m.nickname === 'Joel' && m.week_start === '2026-11-23');
@@ -150,13 +154,14 @@ await test('forfeits: a flat $50, with late fees counted toward a $50 weekly cap
   assert.equal(row('Sean'), undefined);
   const k2 = await call(rad, 'issue_forfeit', { p_user: joel, p_week: '2026-11-30' });
   const f = k2.entries.find((e) => e.user_id === joel && e.kind === 'forfeit');
-  assert.deepEqual([f.amount, f.note, f.due_date], [40, 'Missed goals $50, less $10 already charged (capped at $50 a week)', '2026-12-17']);
+  assert.deepEqual([f.amount, f.note, f.due_date], [40, 'Missed goals $50, less $10 already charged (capped at $50 a week)', '2026-12-18']);
   await call(rad, 'issue_forfeit', { p_user: kip, p_week: '2026-11-30' });
   await call(rad, 'issue_forfeit', { p_user: sauce, p_week: '2026-11-30' });
   await fails(call(rad, 'issue_forfeit', { p_user: ojas, p_week: '2026-11-30' }), /nothing to issue/);
   await fails(call(rad, 'issue_forfeit', { p_user: izak, p_week: '2026-11-30' }), /on leave/);
   // Nothing carries over after a week of doing nothing.
   assert.equal((await call(kip, 'get_week')).goals.length, 0);
+  await at('2026-12-07 10:00'); // back to Monday for the next check
 });
 
 await test('automatic Unpaid Leave: still nothing declared by the next Monday (Clause 20(b))', async () => {
@@ -471,6 +476,133 @@ await test('swaps: only for an injury, approved first, by the President or VP, t
   assert.equal((await call(dub, 'get_requests')).mine[0].status, 'declined');
 });
 
+await test('logging an earlier Day: it counts for the Day it was done; late proof is $10 (Clauses 14, 15(a), 17(c))', async () => {
+  // Ray declared "Cardio" before general goals existed, like Sauce did for the week of 30 Nov.
+  await at('2027-01-15 12:00');
+  const ray = await newUser('ray@example.com');
+  await call(ray, 'join_group', { p_code: (await call(gilly, 'get_admin_settings')).join_code, p_nickname: 'Ray', p_timezone: 'Australia/Melbourne' });
+  await call(ray, 'save_goals', { p_week: '2027-01-18', p_goals: [
+    { activity: 'Cardio', category: 'physical', target: 3 }, { activity: 'Gym', category: 'physical', target: 1 }] });
+  await at('2027-01-24 18:00'); // Sun 24 Jan: he rode on Saturday but forgot to log it
+  let w = await call(ray, 'get_week');
+  assert.deepEqual([w.today, w.log_from], ['2027-01-24', '2027-01-18']);
+  const goal = Object.fromEntries(w.goals.map((x) => [x.activity, x.id]));
+  let n = 0;
+  const log = (g, extra = {}) => call(ray, 'log_activity', { p_goal_id: g, p_duration: 40, p_photo_path: `${ray}/p${n += 1}.jpg`, ...extra });
+  const today = await log(goal.Cardio);
+  assert.deepEqual([today.local_day, today.late_proof, today.logged_later, today.done], ['2027-01-24', false, false, 1]);
+  assert.equal(today.done_at, today.logged_at); // today: the app's clock, as before
+  await fails(log(goal.Cardio, { p_day: '2027-01-25' }), /hasn't happened yet/);
+  await fails(log(goal.Cardio, { p_day: '2027-01-23' }), /what time you finished/);
+  await fails(log(goal.Cardio, { p_day: '2027-01-17' }), /week of 11 Jan closed at 11:59 pm on Monday/);
+  await fails(log(goal.Cardio, { p_day: '2027-01-10' }), /only log a Day from this week/);
+  await at('2027-01-24 18:30');
+  // Saturday 8 am, logged Sunday 6:30 pm: a different Day, so it counts, but over 24 hours later.
+  const sat = await log(goal.Cardio, { p_day: '2027-01-23', p_time: '08:00' });
+  assert.deepEqual([sat.local_day, sat.week_start, sat.extra, sat.done, sat.late_proof, sat.late_fee, sat.logged_later],
+    ['2027-01-23', '2027-01-18', false, 2, true, 10, true]);
+  assert.equal(new Date(sat.done_at).toISOString(), mel('2027-01-23 08:00'));
+  const fee = await entry(ray, 'late_proof', '2027-01-18');
+  assert.deepEqual([fee.amount, fee.status, fee.note], [10, 'owed', 'Late proof: Cardio on Sat 23 Jan, logged Sun 24 Jan 6:30 pm']);
+  // Saturday 8 pm is within 24 hours: no fee. But "Cardio" again on Saturday is the same activity twice.
+  await at('2027-01-24 18:32');
+  const sat2 = await log(goal.Cardio, { p_day: '2027-01-23', p_time: '20:00' });
+  assert.deepEqual([sat2.extra, sat2.flag_same_day, sat2.late_proof, sat2.done], [true, true, false, 2]);
+  // The Executive fixes the fault: Cardio is a general goal. The record says so (Clause 14).
+  await at('2027-01-24 18:33');
+  await call(gilly, 'save_goals', { p_week: '2027-01-18', p_user: ray, p_fix_reason: 'General goals did not exist when this was declared',
+    p_goals: w.goals.map((x) => ({ id: x.id, activity: x.activity, category: x.category, target: x.target, generic: x.activity === 'Cardio' })) });
+  let m = await call(sean, 'get_member', { p_user: ray });
+  assert.match(m.changes[0].what, /changed from Cardio x3, Gym x1 to Cardio \(general\) x3, Gym x1/);
+  // Now a ride and a run on the same Day both count; a second ride does not.
+  await undoOwn(ray, sat2.id);
+  await at('2027-01-24 18:34');
+  const ride = await log(goal.Cardio, { p_day: '2027-01-23', p_time: '20:00', p_activity: 'Ride' });
+  assert.deepEqual([ride.extra, ride.activity, ride.late_proof, ride.done], [false, 'Ride (Cardio)', false, 3]);
+  await at('2027-01-24 18:35');
+  const ride2 = await log(goal.Gym, { p_day: '2027-01-23', p_time: '21:00' });
+  assert.equal(ride2.extra, false); // the gym is a different activity too
+  w = await call(ray, 'get_week');
+  assert.deepEqual(w.counted_days['2027-01-23'].sort(), ['cardio', 'gym', 'ride']);
+  assert.equal(w.goals.reduce((a, g) => a + g.done, 0), 4);
+  // The record shows the Day each was done, in that order, and the tally as stamped.
+  m = await call(sean, 'get_member', { p_user: ray });
+  assert.deepEqual(m.logs.map((l) => `${l.local_day} ${l.activity} ${l.tally}${l.late_proof ? ' late' : ''}${l.logged_later ? ' later' : ''}`),
+    ['2027-01-23 Cardio 2 late later', '2027-01-23 Ride (Cardio) 3 later', '2027-01-23 Gym 4 later', '2027-01-24 Cardio 1']);
+  assert.equal(m.logs[0].late_fee, 10);
+  const feed = (await call(sean, 'get_feed')).items.find((x) => x.id === sat.id);
+  assert.deepEqual([feed.local_day, feed.logged_later, feed.late_proof], ['2027-01-23', true, true]);
+});
+
+await test('late proof: undone with the entry, cleared by the Executive with a public reason, within the $50 cap', async () => {
+  const ray = (await call(gilly, 'list_members')).find((x) => x.nickname === 'Ray').id;
+  const w = await call(ray, 'get_week', { p_week: '2027-01-18' });
+  const cardio = w.goals.find((x) => x.activity === 'Cardio').id;
+  // An extra on an earlier Day goes in that Day's week and never carries a fee.
+  const ex = await call(ray, 'log_extra', { p_activity: 'Walk', p_category: 'physical', p_duration: 30, p_photo_path: `${ray}/x1.jpg`, p_day: '2027-01-19', p_time: '07:00' });
+  assert.deepEqual([ex.local_day, ex.week_start, ex.extra, ex.late_fee], ['2027-01-19', '2027-01-18', true, 0]);
+  await call(ray, 'undo_log', { p_log_id: ex.id });
+  // Undone within 15 minutes: the fee goes with it.
+  await at('2027-01-24 18:36');
+  await call(gilly, 'save_goals', { p_week: '2027-01-18', p_user: ray, p_fix_reason: 'Testing one more cardio session',
+    p_goals: w.goals.map((x) => ({ id: x.id, activity: x.activity, category: x.category, target: x.activity === 'Cardio' ? 6 : x.target, generic: x.generic })) });
+  await at('2027-01-24 18:37');
+  const tue = await call(ray, 'log_activity', { p_goal_id: cardio, p_duration: 40, p_photo_path: `${ray}/t1.jpg`, p_day: '2027-01-19', p_time: '07:00', p_activity: 'Run' });
+  assert.equal(tue.late_fee, 10);
+  assert.equal((await kitty()).entries.filter((e) => e.user_id === ray && e.kind === 'late_proof').length, 2);
+  await call(ray, 'undo_log', { p_log_id: tue.id });
+  assert.equal((await kitty()).entries.filter((e) => e.user_id === ray && e.kind === 'late_proof').length, 1);
+  // Removed by the Executive later on: the fee is waived.
+  await at('2027-01-24 18:38');
+  const wed = await call(ray, 'log_activity', { p_goal_id: cardio, p_duration: 40, p_photo_path: `${ray}/t2.jpg`, p_day: '2027-01-20', p_time: '07:00', p_activity: 'Run' });
+  await call(gilly, 'undo_log', { p_log_id: wed.id, p_reason: 'Logged twice by mistake' });
+  assert.equal((await kitty()).entries.find((e) => e.user_id === ray && e.kind === 'late_proof' && e.note.includes('Wed 20 Jan')).status, 'waived');
+  // The Executive clears a fee when the app was at fault. Never their own; the reason is public.
+  const sat = (await call(ray, 'get_member', { p_user: ray })).logs.find((l) => l.late_proof);
+  assert.equal(sat.can_clear_fee, false);
+  assert.equal((await call(gilly, 'get_member', { p_user: ray })).logs.find((l) => l.id === sat.id).can_clear_fee, true);
+  await fails(call(ray, 'clear_late_proof', { p_log_id: sat.id, p_reason: 'Not my fault' }), /Only the Executive/);
+  await fails(call(gilly, 'clear_late_proof', { p_log_id: sat.id, p_reason: '' }), /Say why/);
+  await at('2027-01-24 18:40');
+  await call(gilly, 'clear_late_proof', { p_log_id: sat.id, p_reason: 'The app could not log an earlier Day until 25 Jan' });
+  const m = await call(sean, 'get_member', { p_user: ray });
+  assert.equal(m.logs.find((l) => l.id === sat.id).late_proof, false);
+  assert.match(m.changes[0].what, /^Late proof fee cleared: Cardio on Sat 23 Jan, logged Sun 24 Jan/);
+  assert.equal((await entry(ray, 'late_proof', '2027-01-18')).status, 'waived');
+  await fails(call(gilly, 'clear_late_proof', { p_log_id: sat.id, p_reason: 'Again please' }), /not marked as late proof/);
+  // The cap: $40 already charged that week, so one more late proof is $10 and the next is $0, though still marked late.
+  await call(rad, 'add_entry', { p_user: ray, p_kind: 'late_proof', p_amount: 40, p_note: 'Earlier late proof', p_week: '2027-01-18' });
+  await at('2027-01-24 18:42');
+  const a = await call(ray, 'log_activity', { p_goal_id: cardio, p_duration: 40, p_photo_path: `${ray}/c1.jpg`, p_day: '2027-01-21', p_time: '07:00', p_activity: 'Run' });
+  await at('2027-01-24 18:43');
+  const b = await call(ray, 'log_activity', { p_goal_id: cardio, p_duration: 40, p_photo_path: `${ray}/c2.jpg`, p_day: '2027-01-22', p_time: '07:00', p_activity: 'Run' });
+  assert.deepEqual([a.late_fee, b.late_proof, b.late_fee], [10, true, 0]);
+});
+
+await test('last week stays open until 11:59 pm Monday, then closes; forfeits wait for it (Clause 14)', async () => {
+  const ray = (await call(gilly, 'list_members')).find((x) => x.nickname === 'Ray').id;
+  await at('2027-01-25 10:00'); // Mon 25 Jan
+  const w = await call(ray, 'get_week', { p_week: '2027-01-18' });
+  assert.deepEqual([w.today, w.log_from], ['2027-01-25', '2027-01-18']);
+  const cardio = w.goals.find((x) => x.activity === 'Cardio').id;
+  await fails(call(ray, 'log_activity', { p_goal_id: cardio, p_duration: 40, p_photo_path: `${ray}/m1.jpg`, p_activity: 'Swim' }), /not from this week/);
+  // Sunday 7 pm, logged Monday 10 am: last week, within 24 hours, and it finishes the week.
+  const sun = await call(ray, 'log_activity', { p_goal_id: cardio, p_duration: 40, p_photo_path: `${ray}/m2.jpg`, p_day: '2027-01-24', p_time: '19:00', p_activity: 'Swim' });
+  assert.deepEqual([sun.week_start, sun.late_proof, sun.done, sun.total, sun.week_completed], ['2027-01-18', false, 7, 7, true]);
+  assert.equal((await kitty()).misses.some((x) => x.user_id === ray), false);
+  await fails(call(rad, 'issue_forfeit', { p_user: ray, p_week: '2027-01-18' }), /until 11:59 pm Monday/);
+  await at('2027-01-26 00:01'); // Tue 26 Jan
+  assert.equal((await call(ray, 'get_week')).log_from, '2027-01-25');
+  await fails(call(ray, 'log_activity', { p_goal_id: cardio, p_duration: 40, p_photo_path: `${ray}/m3.jpg`, p_day: '2027-01-24', p_time: '19:00', p_activity: 'Row' }),
+    /closed at 11:59 pm on Monday/);
+  // The week was finished and its late proof fees are already in the Kitty, so there is nothing more to issue.
+  await fails(call(rad, 'issue_forfeit', { p_user: ray, p_week: '2027-01-18' }), /nothing to issue/);
+  // Entries made before this change have no "done at": they read as done when logged.
+  const old = (await db.query('select user_id, week_start::text as w from public.logs where done_at is null limit 1')).rows[0];
+  const lg = (await call(sean, 'get_member', { p_user: old.user_id, p_week: old.w })).logs[0];
+  assert.deepEqual([lg.done_at, lg.logged_later, lg.late_proof], [lg.logged_at, false, false]);
+});
+
 await test('the setup script runs again without harm, and the new helpers stay private', async () => {
   const { readFileSync } = await import('node:fs');
   await db.exec(readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8'));
@@ -478,7 +610,7 @@ await test('the setup script runs again without harm, and the new helpers stay p
   await call(gilly, 'update_settings', { p_patch: { dispute_fee: 12 } });
   await db.exec(readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8'));
   assert.equal((await call(gilly, 'get_admin_settings')).dispute_fee, 12); // a later change is not undone
-  for (const fn of ['week_charge', 'auto_unpaid', 'can_approve', 'close_dispute', 'sick_check']) {
+  for (const fn of ['week_charge', 'auto_unpaid', 'can_approve', 'close_dispute', 'sick_check', 'log_day', 'log_done_at', 'log_from']) {
     await fails(call(sean, fn, {}), /permission denied|does not exist/);
   }
   await fails(call(sean, 'note_change', { p_user: sean, p_week: null, p_what: 'x', p_reason: 'y', p_by: sean }), /permission denied/);

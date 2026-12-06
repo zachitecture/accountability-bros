@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { proofUrl, rpc } from '../api.js';
 import { makeStamp } from '../image.js';
-import { addDays, fmtDate, fmtDayTime, fmtDuration, plural } from '../format.js';
+import { addDays, fmtDate, fmtDayOf, fmtDayTime, fmtDuration, money, plural } from '../format.js';
 import { AvatarZoom, ErrorNote, Head, Icon, Loading, ProofThumb, RankIcon, avatarBlob, useLoad } from '../ui.jsx';
 import { TIERS } from '../rank.js';
 import { LEAVE_NAME } from './Leave.jsx';
@@ -44,6 +44,19 @@ export default function Member({ state, userId }) {
     }
   }
 
+  // The Executive can clear a late proof fee when the app was at fault. The reason is public (Clause 14).
+  async function clearFee(log) {
+    const reason = window.prompt(`Clear the late proof fee on ${d.nickname}'s ${log.activity}? Only when it wasn't their fault, such as a fault in the app. Everyone will see the reason.`);
+    if (reason === null) return;
+    setError('');
+    try {
+      await rpc('clear_late_proof', { p_log_id: log.id, p_reason: reason });
+      load.reload();
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
   // Make the stamp again from the stored proof photo, so a session that never got
   // sent to the chat can still be shared. The tally is what it was at that session.
   async function restamp(log, index) {
@@ -54,7 +67,7 @@ export default function Member({ state, userId }) {
       const info = {
         ...log, nickname: d.nickname, timezone: d.timezone, style: d.style,
         // The tally as it stood after this session (extras never count toward it).
-        done: d.logs.slice(0, index + 1).filter((x) => !x.extra).length,
+        done: log.tally ?? d.logs.slice(0, index + 1).filter((x) => !x.extra).length,
         total: d.goals.reduce((n, g) => n + g.target, 0),
         group_name: state.settings.group_name, min_physical_minutes: state.settings.min_physical_minutes,
       };
@@ -168,19 +181,24 @@ export default function Member({ state, userId }) {
             <ErrorNote>{error}</ErrorNote>
             {d.logs.map((l, index) => (
               <div key={l.id} className="card row" style={{ padding: 12, alignItems: 'flex-start' }}>
-                <ProofThumb path={l.photo_path} label={`${d.nickname}, ${l.activity}, ${fmtDayTime(l.logged_at, d.timezone)}`} />
+                <ProofThumb path={l.photo_path} label={`${d.nickname}, ${l.activity}, ${fmtDayTime(l.done_at || l.logged_at, d.timezone)}`} />
                 <div className="stack grow" style={{ gap: 4 }}>
                   <div className="name" style={{ fontSize: 15 }}>{l.activity} · {fmtDuration(l.duration_min)}</div>
-                  <div className="sub">{fmtDayTime(l.logged_at, d.timezone)}</div>
+                  <div className="sub">
+                    {fmtDayTime(l.done_at || l.logged_at, d.timezone)}
+                    {l.logged_later ? <span className="tiny muted"> · logged {fmtDayOf(l.logged_at, d.timezone)}</span> : null}
+                  </div>
                   {l.note ? <div className="small soft note-text">{l.note}<span className="tiny muted"> · only you see this</span></div> : null}
                   <div className="row wrap" style={{ gap: 6 }}>
                     {l.extra ? <span className="badge extra">Extra</span> : null}
                     {l.flag_short ? <span className="badge flag">Under {state.settings.min_physical_minutes} min</span> : null}
-                    {l.flag_same_day ? <span className="badge flag">Second that day: not counted</span> : null}
+                    {l.late_proof ? <span className="badge flag wrap">Late proof{l.late_fee > 0 ? `: ${money(l.late_fee)}` : ''} (Clause 17(c))</span> : null}
+                    {l.flag_same_day ? <span className="badge quiet wrap">Doesn't count: same activity twice in one Day (Clause 15(a))</span> : null}
                   </div>
                   <div className="row wrap" style={{ gap: 16 }}>
                     {d.is_me ? <button type="button" className="link-btn" disabled={Boolean(stamping)} onClick={() => restamp(l, index)}>{stamping === l.id ? 'Making stamp…' : 'Share stamp'}</button> : null}
                     {l.can_undo ? <button type="button" className="link-btn" onClick={() => undo(l)}>{d.is_me ? 'Undo' : 'Remove entry'}</button> : null}
+                    {l.can_clear_fee ? <button type="button" className="link-btn" onClick={() => clearFee(l)}>Clear late fee</button> : null}
                     {d.is_me || new Date(state.now) > new Date(l.dispute_until) ? null : <a className="link-btn" href={`#/dispute/new/log/${l.id}`}>Dispute</a>}
                   </div>
                 </div>

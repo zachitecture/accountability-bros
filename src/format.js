@@ -38,6 +38,34 @@ export function addDays(dateStr, n) {
   return d.toISOString().slice(0, 10);
 }
 
+// The Monday of the week a calendar date falls in: "2026-12-05" -> "2026-11-30".
+export function mondayOf(dateStr) {
+  const dow = new Date(`${dateStr}T12:00:00Z`).getUTCDay(); // 0 = Sunday
+  return addDays(dateStr, -((dow + 6) % 7));
+}
+
+// The calendar date of a moment in a time zone: "2026-12-06".
+export function localDate(iso, timeZone) {
+  const p = partsOf(new Date(iso), timeZone, { year: 'numeric', month: '2-digit', day: '2-digit' });
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+// "Sun 6 Dec" for a moment, in the member's time zone.
+export function fmtDayOf(iso, timeZone) {
+  const p = partsOf(new Date(iso), timeZone, { weekday: 'short', day: 'numeric', month: 'short' });
+  return `${p.weekday} ${p.day} ${p.month}`;
+}
+
+// A calendar date and a clock time ("2026-12-05", "08:30") in a time zone, as a moment.
+export function zonedMoment(dateStr, timeStr, timeZone) {
+  const [y, mo, d] = dateStr.split('-').map(Number);
+  const [h, mi] = timeStr.split(':').map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  const p = partsOf(new Date(guess), timeZone, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' });
+  const seen = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute));
+  return new Date(guess - (seen - guess));
+}
+
 export function money(n) {
   const v = Number(n) || 0;
   return Number.isInteger(v) ? `$${v}` : `$${v.toFixed(2)}`;

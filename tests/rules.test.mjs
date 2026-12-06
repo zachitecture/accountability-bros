@@ -257,16 +257,21 @@ await test('the Kitty: misses, forfeits and who may mark them paid', async () =>
   assert.equal(k.can_manage, true);
   assert.equal(k.eligible_count, 4);
   assert.equal(k.forfeit_amount, 50);
-  const missed = k.misses.map((m) => `${m.nickname} ${m.week_start} ${m.done}/${m.total} ${m.amount}`);
-  // Dija is in London, where it is still Sunday: her week of 9 Nov has not finished, so only 2 Nov shows.
+  const missedOf = (kitty) => kitty.misses.map((m) => `${m.nickname} ${m.week_start} ${m.done}/${m.total} ${m.amount}`).sort();
+  // Monday: proof for the week of 9 Nov can still be posted until 11:59 pm (Clause 14), so it isn't listed yet.
+  assert.deepEqual(missedOf(k), ['Dija 2026-11-02 0/0 50', 'Gilly 2026-11-02 0/3 50', 'Rad 2026-11-02 1/2 50']);
+  await fails(call(gilly, 'issue_forfeit', { p_user: rad, p_week: '2026-11-09' }), /until 11:59 pm Monday/);
+  await setNow('2026-11-16T14:00:00Z'); // Tue 17 Nov, 1 am in Melbourne
+  // Dija is in London, where it is still Monday: her proof for 9 Nov is still open, so only 2 Nov shows.
   // Gilly had no Full Week to repeat, so nothing carried into 9 Nov: the $50 late declaration fee.
-  assert.deepEqual(missed.sort(), ['Dija 2026-11-02 0/0 50', 'Gilly 2026-11-02 0/3 50', 'Gilly 2026-11-09 0/0 50', 'Rad 2026-11-02 1/2 50', 'Rad 2026-11-09 0/3 50']);
-  assert.equal(k.misses.find((m) => m.nickname === 'Gilly' && m.week_start === '2026-11-09').why, 'Nothing declared: late declaration fee');
+  assert.deepEqual(missedOf(await call(gilly, 'get_kitty')),
+    ['Dija 2026-11-02 0/0 50', 'Gilly 2026-11-02 0/3 50', 'Gilly 2026-11-09 0/0 50', 'Rad 2026-11-02 1/2 50', 'Rad 2026-11-09 0/3 50']);
+  assert.equal((await call(gilly, 'get_kitty')).misses.find((m) => m.nickname === 'Gilly' && m.week_start === '2026-11-09').why, 'Nothing declared: late declaration fee');
   assert.equal((await call(rad, 'get_kitty')).misses.length, 0);
   await fails(call(gilly, 'issue_forfeit', { p_user: rad, p_week: '2026-11-16' }), /not finished/);
   const k2 = await call(gilly, 'issue_forfeit', { p_user: rad, p_week: '2026-11-09' });
   assert.equal(k2.owed, 50);
-  assert.equal(k2.entries[0].due_date, '2026-11-26');
+  assert.equal(k2.entries[0].due_date, '2026-11-27');
   await fails(call(gilly, 'issue_forfeit', { p_user: rad, p_week: '2026-11-09' }), /already exists/);
   await call(khov, 'issue_forfeit', { p_user: gilly, p_week: '2026-11-02' });
   const mine = (await call(gilly, 'get_kitty')).entries.find((e) => e.nickname === 'Gilly');
